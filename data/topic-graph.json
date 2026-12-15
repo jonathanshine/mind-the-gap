@@ -22,7 +22,7 @@
       ],
       "prerequisites": [],
       "estimated_size": "S/M",
-      "explanation_prompt": "In your own words, explain asymptotic complexity for a web developer. Cover: what it is, how/why it works, and a concrete example.",
+      "explanation_prompt": "In your own words, explain asymptotic complexity for a web developer. Cover: what it is, how/why it works, and a concrete example. No multiple choice.",
       "probe_prompt": "Given this situation: an endpoint loops over n users and for each one does a linear scan over m posts — what happens as both grow, what would you choose instead, and why?",
       "rubric": {
         "Correctness": {

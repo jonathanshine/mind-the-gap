@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blankProfile, formatStatePanel, planNextUp, startSession } from './core.mjs';
+import {
+  assessExplanation,
+  blankProfile,
+  computeVerdict,
+  formatStatePanel,
+  pickTopic,
+  planNextUp,
+  reportSelfReport,
+  requestClarification,
+  startSession,
+} from './core.mjs';
 
 const asymptoticComplexity = {
   id: 'al-06-asymptotic-complexity',
@@ -10,6 +20,8 @@ const asymptoticComplexity = {
   status: 'approved',
   spine_version: 1,
   rubric_version: 1,
+  explanation_prompt:
+    'In your own words, explain asymptotic complexity for a web developer. Cover: what it is, how/why it works, and a concrete example. No multiple choice.',
 };
 
 const topics = [asymptoticComplexity];
@@ -55,4 +67,177 @@ test('state panel shows mastery levels, next up and last action in domain langua
   assert.match(panel, /Asymptotic complexity & growth rates/);
   assert.match(panel, /unknown/);
   assert.doesNotMatch(panel, /\{/); // not raw JSON
+});
+
+
+const topic = asymptoticComplexity;
+const topicsById = { [topic.id]: topic };
+
+function baseState() {
+  return startSession({ topics });
+}
+
+function scores(overrides = {}) {
+  const base = {
+    Correctness: 'pass',
+    Mechanism: 'pass',
+    Example: 'pass',
+    Boundaries: 'pass',
+  };
+  const merged = { ...base, ...overrides };
+  return Object.entries(merged).map(([dimension, result]) => ({
+    dimension,
+    result,
+    rationale: `${dimension}: ${result}`,
+  }));
+}
+
+test('computeVerdict: Correctness fail gives overall fail', () => {
+  const verdict = computeVerdict(
+    scores({ Correctness: 'fail', Mechanism: 'partial', Example: 'partial', Boundaries: 'partial' }),
+  );
+  assert.equal(verdict, 'fail');
+});
+
+test('computeVerdict: at most one non-Correctness partial gives pass', () => {
+  assert.equal(computeVerdict(scores({ Mechanism: 'partial' })), 'pass');
+  assert.equal(computeVerdict(scores()), 'pass');
+});
+
+test('computeVerdict: more than one non-Correctness partial gives borderline', () => {
+  assert.equal(
+    computeVerdict(scores({ Mechanism: 'partial', Boundaries: 'partial' })),
+    'borderline',
+  );
+});
+
+test('assessExplanation appends an Evidence record with the required shape', () => {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  const next = assessExplanation({
+    state: picked,
+    topic,
+    response: 'My explanation',
+    scores: scores({ Mechanism: 'partial' }),
+    timestamp: '2026-12-15T10:00:00Z',
+  });
+
+  assert.equal(next.profile.evidence.length, 1);
+  const evidence = next.profile.evidence[0];
+  assert.deepEqual(
+    {
+      topicId: evidence.topicId,
+      spineVersion: evidence.spineVersion,
+      rubricVersion: evidence.rubricVersion,
+      timestamp: evidence.timestamp,
+      prompt: evidence.prompt,
+      response: evidence.response,
+      verdict: evidence.verdict,
+      resultingLevel: evidence.resultingLevel,
+      override: evidence.override,
+    },
+    {
+      topicId: 'al-06-asymptotic-complexity',
+      spineVersion: 1,
+      rubricVersion: 1,
+      timestamp: '2026-12-15T10:00:00Z',
+      prompt: topic.explanation_prompt,
+      response: 'My explanation',
+      verdict: 'pass',
+      resultingLevel: 'shaky',
+      override: null,
+    },
+  );
+  assert.deepEqual(
+    evidence.scores.map((s) => ({ dimension: s.dimension, result: s.result, rationale: s.rationale })),
+    scores({ Mechanism: 'partial' }),
+  );
+});
+
+test('explanation fail gives gap mastery level', () => {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  const next = assessExplanation({
+    state: picked,
+    topic,
+    response: 'wrong',
+    scores: scores({ Correctness: 'fail' }),
+    timestamp: '2026-12-15T10:00:00Z',
+  });
+
+  assert.equal(next.profile.levels[topic.id], 'gap');
+  assert.equal(next.profile.evidence[0].resultingLevel, 'gap');
+  assert.equal(next.profile.evidence[0].verdict, 'fail');
+});
+
+test('explanation borderline gives shaky mastery level', () => {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  const next = assessExplanation({
+    state: picked,
+    topic,
+    response: 'partly right',
+    scores: scores({ Mechanism: 'partial', Boundaries: 'partial' }),
+    timestamp: '2026-12-15T10:00:00Z',
+  });
+
+  assert.equal(next.profile.levels[topic.id], 'shaky');
+  assert.equal(next.profile.evidence[0].resultingLevel, 'shaky');
+  assert.equal(next.profile.evidence[0].verdict, 'borderline');
+});
+
+test('explanation pass without a probe gives shaky mastery level', () => {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  const next = assessExplanation({
+    state: picked,
+    topic,
+    response: 'good',
+    scores: scores(),
+    timestamp: '2026-12-15T10:00:00Z',
+  });
+
+  assert.equal(next.profile.levels[topic.id], 'shaky');
+  assert.equal(next.profile.evidence[0].resultingLevel, 'shaky');
+  assert.equal(next.profile.evidence[0].verdict, 'pass');
+});
+
+test('self-report never counts as Evidence or sets a Mastery level', () => {
+  const state = baseState();
+  const next = reportSelfReport({
+    state,
+    topicId: topic.id,
+    value: 'suspected_gap',
+    timestamp: '2026-12-15T10:00:00Z',
+  });
+
+  assert.equal(next.profile.levels[topic.id], 'unknown');
+  assert.deepEqual(next.profile.evidence, []);
+  assert.equal(next.profile.self_reports[topic.id].value, 'suspected_gap');
+});
+
+test('pickTopic asks for explanation in own words with example and no multiple choice, one clarifying follow-up max', () => {
+  const next = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+
+  assert.match(next.prompt, /what it is/i);
+  assert.match(next.prompt, /how\/why it works/i);
+  assert.match(next.prompt, /concrete example/i);
+  assert.match(next.prompt, /no multiple choice/i);
+  assert.equal(next.clarificationsRemaining, 1);
+});
+
+test('only one clarifying follow-up is allowed when an answer is ambiguous', () => {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  const clarified = requestClarification({
+    state: picked,
+    topicId: topic.id,
+    question: 'Can you give a concrete example?',
+  });
+  assert.equal(clarified.clarificationsRemaining, 0);
+  assert.match(clarified.lastAction, /clarifying follow-up/i);
+
+  const second = requestClarification({
+    state: clarified,
+    topicId: topic.id,
+    question: 'Another question?',
+  });
+  assert.equal(second.clarificationsRemaining, 0);
+  assert.match(second.lastAction, /at most one clarifying follow-up/i);
+  assert.equal(second.clarificationQuestions.length, 1);
 });

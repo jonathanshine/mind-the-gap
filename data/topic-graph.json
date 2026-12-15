@@ -1,0 +1,84 @@
+{
+  "graph_version": 1,
+  "status": "draft",
+  "areas": [
+    {
+      "id": "complexity-ds",
+      "name": "Complexity & Data Structures",
+      "status": "mvp"
+    }
+  ],
+  "topics": [
+    {
+      "id": "al-06-asymptotic-complexity",
+      "area": "complexity-ds",
+      "concept": "Asymptotic complexity & growth rates",
+      "competency": "Explain how to model input size and primitive operations, and use O/Omega/Theta to compare the cost of an endpoint or data-structure operation for a web developer.",
+      "objectives": [
+        "Model input size n and count dominant operations",
+        "Apply O/Omega/Theta to best, average and worst case",
+        "Compare two approaches by growth rate, not constant factors",
+        "Reason about space as well as time"
+      ],
+      "prerequisites": [],
+      "estimated_size": "S/M",
+      "explanation_prompt": "In your own words, explain asymptotic complexity for a web developer. Cover: what it is, how/why it works, and a concrete example.",
+      "probe_prompt": "Given this situation: an endpoint loops over n users and for each one does a linear scan over m posts — what happens as both grow, what would you choose instead, and why?",
+      "rubric": {
+        "Correctness": {
+          "key_points": [
+            "n models input size",
+            "dominant operation count",
+            "O/Omega/Theta distinguish bounds"
+          ],
+          "common_misconception": "Big-O is exact runtime in milliseconds"
+        },
+        "Mechanism": {
+          "key_points": [
+            "drop constants and lower-order terms",
+            "distinguish worst vs expected case"
+          ],
+          "common_misconception": "O(n) means exactly n operations"
+        },
+        "Example": {
+          "key_points": [
+            "concrete web or data-structure example",
+            "example matches the stated bound"
+          ],
+          "common_misconception": "Example illustrates a different algorithm"
+        },
+        "Boundaries": {
+          "key_points": [
+            "asymptotic analysis ignores constants",
+            "small n can invert the ranking",
+            "space vs time trade-offs"
+          ],
+          "common_misconception": "Asymptotically better is always faster here"
+        }
+      },
+      "resources": [
+        {
+          "id": "cs2023-al",
+          "title": "ACM/IEEE CS2023 — Algorithmic Foundations",
+          "url": "https://csed.acm.org/algorithms-and-complexity/",
+          "authority_justification": "Primary professional curriculum; defines the AL-Complexity knowledge unit."
+        },
+        {
+          "id": "mit-6-006-calendar",
+          "title": "MIT OCW 6.006 Spring 2020 calendar",
+          "url": "https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/pages/calendar/",
+          "authority_justification": "Official university course calendar; introduces performance measures and complexity."
+        },
+        {
+          "id": "sicp-orders-growth",
+          "title": "SICP 2e — Orders of Growth",
+          "url": "https://sarabander.github.io/sicp/html/index.xhtml",
+          "authority_justification": "Primary textbook by its authors; canonical treatment of orders of growth."
+        }
+      ],
+      "spine_version": 1,
+      "rubric_version": 1,
+      "status": "approved"
+    }
+  ]
+}

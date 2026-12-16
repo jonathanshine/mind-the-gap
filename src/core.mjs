@@ -3,6 +3,7 @@ export function blankProfile(topics) {
     levels: Object.fromEntries(topics.map((topic) => [topic.id, 'unknown'])),
     self_reports: {},
     evidence: [],
+    lessons: [],
   };
 }
 
@@ -59,6 +60,7 @@ function cloneState(state) {
       levels: { ...state.profile.levels },
       self_reports: { ...(state.profile.self_reports ?? {}) },
       evidence: [...(state.profile.evidence ?? [])],
+      lessons: Array.isArray(state.profile.lessons) ? [...state.profile.lessons] : [],
     },
     plan: [...(state.plan ?? [])],
     clarificationQuestions: [...(state.clarificationQuestions ?? [])],
@@ -114,6 +116,61 @@ function levelFromExplanation(verdict) {
   if (verdict === 'borderline') return 'shaky';
   // pass without a probe
   return 'shaky';
+}
+
+export function validateLessonDraft({ topic, draft }) {
+  const text = String(draft?.text ?? '');
+  const citations = Array.isArray(draft?.citations) ? draft.citations.map(String) : [];
+  if (/https?:\/\//i.test(text)) {
+    return { ok: false, reason: 'A raw URL appeared in generated text. Cite spine resource ids only.' };
+  }
+  const allowed = new Set((topic?.resources ?? []).map((r) => r.id));
+  const unknown = citations.filter((id) => !allowed.has(id));
+  if (unknown.length > 0) {
+    const uniq = [...new Set(unknown)].sort();
+    return {
+      ok: false,
+      reason: `Citation(s) not in this topic's spine: ${uniq.join(', ')}. LLM cannot introduce resources.`,
+    };
+  }
+  if (citations.length === 0) {
+    return { ok: false, reason: 'Lesson has no spine citations. Every claim needs a resource id.' };
+  }
+  return { ok: true };
+}
+
+export function teachLesson({ state, topic, draft, timestamp }) {
+  const next = cloneState(state);
+  const validation = validateLessonDraft({ topic, draft });
+  if (!validation.ok) {
+    next.lastAction = `Rejected lesson draft: ${validation.reason}`;
+    return next;
+  }
+  const lessons = Array.isArray(next.profile.lessons) ? [...next.profile.lessons] : [];
+  const existingIdx = lessons.findIndex((l) => l.topicId === topic.id);
+  const citations = Array.isArray(draft?.citations) ? draft.citations.map(String) : [];
+  const uniqueCitations = [...new Set(citations)];
+  if (existingIdx >= 0 && lessons[existingIdx].spineVersion === topic.spine_version) {
+    next.profile.lessons = lessons;
+    next.lastAction = `Reused saved lesson for ${topic.concept} (same spine version).`;
+    return next;
+  }
+  const lesson = {
+    topicId: topic.id,
+    spineVersion: topic.spine_version,
+    rubricVersion: topic.rubric_version,
+    citedResourceIds: uniqueCitations,
+    generatedAt: timestamp,
+    text: String(draft?.text ?? ''),
+  };
+  if (existingIdx >= 0) {
+    lessons[existingIdx] = lesson;
+  } else {
+    lessons.push(lesson);
+  }
+  next.profile.lessons = lessons;
+  next.lastAction = `Saved grounded lesson for ${topic.concept} citing ${uniqueCitations.join(', ')}.`;
+  return next;
 }
 
 export function assessExplanation({ state, topic, topics, response, scores, judgement, timestamp }) {

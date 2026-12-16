@@ -6,43 +6,148 @@ export function blankProfile(topics) {
   };
 }
 
+export function validateTopicGraph(topics) {
+  const byId = new Map(topics.map((topic) => [topic.id, topic]));
+  const state = new Map(); // unvisited/visiting/done
+  const stack = [];
+
+  function visit(id) {
+    const mark = state.get(id);
+    if (mark === 'done') return;
+    if (mark === 'visiting') {
+      const cycleStart = stack.indexOf(id);
+      const cycle = [...stack.slice(cycleStart), id];
+      throw new Error(`Topic graph contains a prerequisite cycle: ${cycle.join(' -> ')}`);
+    }
+    state.set(id, 'visiting');
+    stack.push(id);
+    const topic = byId.get(id);
+    const prereqs = topic?.prerequisites ?? [];
+    for (const prereqId of prereqs) {
+      if (!byId.has(prereqId)) {
+        throw new Error(`Topic graph references unknown prerequisite: ${prereqId} (required by ${id})`);
+      }
+      visit(prereqId);
+    }
+    stack.pop();
+    state.set(id, 'done');
+  }
+
+  for (const topic of topics) visit(topic.id);
+  return true;
+}
+
 function isReady(topic, profile) {
   return topic.prerequisites.every((id) => profile.levels[id] === 'solid');
 }
 
-function reasonFor(topic, profile) {
+const NEED_RANK = { unknown: 3, gap: 2, shaky: 1, solid: 0 };
+
+function needRank(level) {
+  return NEED_RANK[level] ?? 0;
+}
+
+function unlockImpact(topicId, topics, profile) {
+  const byId = new Map(topics.map((topic) => [topic.id, topic]));
+  const dependents = new Map(topics.map((topic) => [topic.id, []]));
+  for (const topic of topics) {
+    for (const prereq of topic.prerequisites ?? []) {
+      if (!dependents.has(prereq)) dependents.set(prereq, []);
+      dependents.get(prereq).push(topic.id);
+    }
+  }
+  const seen = new Set();
+  const queue = [...(dependents.get(topicId) ?? [])];
+  while (queue.length > 0) {
+    const next = queue.shift();
+    if (seen.has(next)) continue;
+    const depTopic = byId.get(next);
+    const depLevel = profile.levels[next] ?? 'unknown';
+    if (depLevel === 'solid') continue; // not a not-solid dependent to unlock
+    seen.add(next);
+    for (const child of dependents.get(next) ?? []) queue.push(child);
+  }
+  return seen.size;
+}
+
+function reasonFor(topic, profile, topics) {
   const level = profile.levels[topic.id] ?? 'unknown';
   const readiness = isReady(topic, profile) ? 'ready' : 'blocked';
   const prereqs =
     topic.prerequisites.length === 0
       ? 'no prerequisites'
       : `prerequisites: ${topic.prerequisites.join(', ')}`;
-  return `${level}, ${readiness}, ${prereqs}`;
+  const impact = unlockImpact(topic.id, topics, profile);
+  return `${level}, ${readiness}, ${prereqs}, unlocks ${impact}`;
 }
 
 export function planNextUp({ profile, topics }) {
-  return topics
-    .filter((topic) => topic.status === 'approved')
+  const approved = topics.filter((topic) => topic.status === 'approved');
+  return approved
     .filter((topic) => (profile.levels[topic.id] ?? 'unknown') !== 'solid')
     .map((topic) => {
       const ready = isReady(topic, profile);
+      const level = profile.levels[topic.id] ?? 'unknown';
       return {
         topicId: topic.id,
         concept: topic.concept,
-        level: profile.levels[topic.id] ?? 'unknown',
+        level,
         ready,
-        reason: reasonFor(topic, profile),
+        unlockImpact: unlockImpact(topic.id, approved, profile),
+        reason: reasonFor(topic, profile, approved),
       };
     })
     .filter((entry) => entry.ready)
+    .sort((a, b) => {
+      const needDiff = needRank(b.level) - needRank(a.level);
+      if (needDiff !== 0) return needDiff;
+      const impactDiff = (b.unlockImpact ?? 0) - (a.unlockImpact ?? 0);
+      if (impactDiff !== 0) return impactDiff;
+      return a.topicId.localeCompare(b.topicId);
+    });
+}
+
+function unmetPrerequisiteChain(topic, topicsById, profile, seen = new Set()) {
+  const chain = [];
+  for (const prereqId of topic.prerequisites ?? []) {
+    if ((profile.levels[prereqId] ?? 'unknown') === 'solid') continue;
+    if (seen.has(prereqId)) continue;
+    seen.add(prereqId);
+    chain.push(prereqId);
+    const prereqTopic = topicsById.get(prereqId);
+    if (prereqTopic) {
+      for (const nested of unmetPrerequisiteChain(prereqTopic, topicsById, profile, seen)) {
+        if (!chain.includes(nested)) chain.push(nested);
+      }
+    }
+  }
+  return chain;
+}
+
+export function blockedTopics({ profile, topics }) {
+  const approved = topics.filter((topic) => topic.status === 'approved');
+  const byId = new Map(approved.map((topic) => [topic.id, topic]));
+  return approved
+    .filter((topic) => (profile.levels[topic.id] ?? 'unknown') !== 'solid')
+    .filter((topic) => !isReady(topic, profile))
+    .map((topic) => ({
+      topicId: topic.id,
+      concept: topic.concept,
+      level: profile.levels[topic.id] ?? 'unknown',
+      ready: false,
+      unmetPrerequisiteChain: unmetPrerequisiteChain(topic, byId, profile),
+      reason: `blocked, unmet prerequisites: ${unmetPrerequisiteChain(topic, byId, profile).join(' -> ')}`,
+    }))
     .sort((a, b) => a.topicId.localeCompare(b.topicId));
 }
 
 export function startSession({ topics }) {
+  validateTopicGraph(topics);
   const profile = blankProfile(topics);
   return {
     profile,
     plan: planNextUp({ profile, topics }),
+    blocked: blockedTopics({ profile, topics }),
     lastAction: 'Started session on a blank profile.',
     currentTopicId: null,
     prompt: null,
@@ -153,7 +258,10 @@ export function assessExplanation({ state, topic, topics, response, scores, judg
   next.profile.levels[topic.id] = resultingLevel;
   next.lastAction = `Assessed explanation for ${topic.concept}: ${verdict} (${resultingLevel}).`;
   const allTopics = topics ?? [];
-  next.plan = allTopics.length > 0 ? planNextUp({ profile: next.profile, topics: allTopics }) : next.plan;
+  if (allTopics.length > 0) {
+    next.plan = planNextUp({ profile: next.profile, topics: allTopics });
+    next.blocked = blockedTopics({ profile: next.profile, topics: allTopics });
+  }
   next.currentTopicId = null;
   next.clarificationsRemaining = 0;
   return next;
@@ -171,6 +279,7 @@ export function reportSelfReport({ state, topicId, value, timestamp, topics }) {
   const allTopics = topics ?? [];
   if (allTopics.length > 0) {
     next.plan = planNextUp({ profile: next.profile, topics: allTopics });
+    next.blocked = blockedTopics({ profile: next.profile, topics: allTopics });
   }
   return next;
 }
@@ -196,6 +305,19 @@ export function formatStatePanel(state, topicsById = {}) {
   } else {
     for (const entry of state.plan) {
       lines.push(`  - ${entry.concept} (${entry.topicId}) — ${entry.reason}`);
+    }
+  }
+  lines.push('');
+  lines.push('Blocked:');
+  const blocked = state.blocked ?? [];
+  if (blocked.length === 0) {
+    lines.push('  (none)');
+  } else {
+    for (const entry of blocked) {
+      const label = topicsById[entry.topicId]?.concept ?? entry.concept ?? entry.topicId;
+      const chain = (entry.unmetPrerequisiteChain ?? []).map((id) => topicsById[id]?.concept ?? id);
+      const chainText = chain.length > 0 ? chain.join(' -> ') : 'unmet prerequisites';
+      lines.push(`  - ${label} (${entry.topicId}) — unmet prerequisites: ${chainText}`);
     }
   }
   lines.push('');

@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   assessExplanation,
+  assessProbe,
   blankProfile,
   blockedTopics,
+  computeProbeVerdict,
   computeVerdict,
   formatStatePanel,
+  overrideEvidence,
   pickTopic,
   planNextUp,
   reportSelfReport,
@@ -26,6 +29,8 @@ const asymptoticComplexity = {
   rubric_version: 1,
   explanation_prompt:
     'In your own words, explain asymptotic complexity for a web developer. Cover: what it is, how/why it works, and a concrete example. No multiple choice.',
+  probe_prompt:
+    'Given this situation: an endpoint loops over n users and for each one does a linear scan over m posts — what happens as both grow, what would you choose instead, and why?',
   resources: [
     { id: 'cs2023-al', title: 'ACM/IEEE CS2023 — Algorithmic Foundations', url: 'https://csed.acm.org/algorithms-and-complexity/', authority_justification: 'Primary professional curriculum; defines the AL-Complexity knowledge unit.' },
     { id: 'mit-6-006-calendar', title: 'MIT OCW 6.006 Spring 2020 calendar', url: 'https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/pages/calendar/', authority_justification: 'Official university course calendar; introduces performance measures and complexity.' },
@@ -369,6 +374,81 @@ test('formatStatePanel shows blocked topics with unmet prerequisite chain', () =
   assert.match(panel, /Next up:/);
 });
 
+test('validateTopicGraph rejects a cycle in prerequisite edges', () => {
+  const cyclic = [
+    { id: 'a', prerequisites: ['b'], status: 'approved' },
+    { id: 'b', prerequisites: ['a'], status: 'approved' },
+  ];
+  assert.throws(() => validateTopicGraph(cyclic), /cycle/i);
+});
+
+test('planNextUp ranks ready non-solid topics by need bucket then unlock impact then stable tiebreak', () => {
+  const profile = blankProfile(fourSpines);
+  // make al-06 shaky (known but not solid) and leave others unknown
+  profile.levels['al-06-asymptotic-complexity'] = 'shaky';
+  // al-01 is unknown and unlocks al-02 and al-03 (impact 2); al-06 is shaky (lower need) and unlocks nothing
+  const plan = planNextUp({ profile, topics: fourSpines });
+
+  assert.deepEqual(plan.map((entry) => entry.topicId), [
+    'al-01-adt-representation',
+    'al-06-asymptotic-complexity',
+  ]);
+  assert.ok(plan.every((entry) => entry.ready === true));
+  assert.ok(plan.every((entry) => entry.level !== 'solid'));
+  // reason lines are present and single-line
+  for (const entry of plan) {
+    assert.equal(typeof entry.reason, 'string');
+    assert.equal(entry.reason.includes('\n'), false);
+    assert.match(entry.reason.toLowerCase(), /ready/);
+  }
+  // unlock impact is reflected as a reason signal for the top entry
+  assert.match(plan[0].reason.toLowerCase(), /unlock/);
+});
+
+test('blockedTopics shows blocked Topic with unmet prerequisite chain, not as next up', () => {
+  const profile = blankProfile(fourSpines);
+  // al-01 unknown means al-02 blocked (needs al-01), al-03 blocked (needs al-01, al-02)
+  const plan = planNextUp({ profile, topics: fourSpines });
+  const blocked = blockedTopics({ profile, topics: fourSpines });
+
+  assert.deepEqual(plan.map((e) => e.topicId), [
+    'al-01-adt-representation',
+    'al-06-asymptotic-complexity',
+  ]);
+  const blockedIds = blocked.map((e) => e.topicId);
+  assert.deepEqual(blockedIds, ['al-02-structures-layout', 'al-03-hashing-hash-maps']);
+  for (const entry of blocked) {
+    assert.equal(entry.ready, false);
+    assert.ok(Array.isArray(entry.unmetPrerequisiteChain));
+    assert.ok(entry.unmetPrerequisiteChain.length > 0);
+    // chain contains the unmet prerequisite ids
+    assert.ok(entry.unmetPrerequisiteChain.includes('al-01-adt-representation'));
+  }
+  // al-02's direct unmet is al-01; al-03's chain includes al-01 and al-02
+  const al03 = blocked.find((e) => e.topicId === 'al-03-hashing-hash-maps');
+  assert.ok(al03.unmetPrerequisiteChain.includes('al-02-structures-layout'));
+});
+
+test('formatStatePanel shows blocked topics with unmet prerequisite chain', () => {
+  const profile = blankProfile(fourSpines);
+  const state = {
+    profile,
+    plan: planNextUp({ profile, topics: fourSpines }),
+    blocked: blockedTopics({ profile, topics: fourSpines }),
+    lastAction: 'Planned next up.',
+  };
+  const byId = Object.fromEntries(fourSpines.map((t) => [t.id, t]));
+  const panel = formatStatePanel(state, byId);
+
+  assert.match(panel, /Blocked:/);
+  assert.match(panel, /Arrays, linked lists & trees/);
+  assert.match(panel, /unmet/i);
+  assert.match(panel, /al-01-adt-representation|Abstract data types/);
+  // blocked topic must not appear in Next up section as a suggestion line? It appears in Blocked section.
+  // Ensure next up lists only ready ones
+  assert.match(panel, /Next up:/);
+});
+
 function gapState() {
   const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
   return assessExplanation({
@@ -500,4 +580,215 @@ test('teachLesson reuses a saved lesson when the Spine version is unchanged', ()
   });
   assert.match(reused.lastAction, /reused/i);
   assert.match(reused.lastAction, /same spine version/i);
+});
+
+function probePassed() {
+  return {
+    application: 'pass',
+    reasoning: 'pass',
+    rationale: 'Correct application with reasoning.',
+  };
+}
+
+function probeFailedNoReasoning() {
+  return {
+    application: 'pass',
+    reasoning: 'fail',
+    rationale: 'Correct answer but no reasoning.',
+  };
+}
+
+function probeFailed() {
+  return {
+    application: 'fail',
+    reasoning: 'fail',
+    rationale: 'Incorrect application.',
+  };
+}
+
+test('assessProbe is rejected before an explanation', () => {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  const next = assessProbe({
+    state: picked,
+    topic,
+    response: 'some answer',
+    probe: probePassed(),
+    timestamp: '2026-12-15T10:10:00Z',
+  });
+
+  assert.equal(next.profile.levels[topic.id], 'unknown');
+  assert.deepEqual(next.profile.evidence, []);
+  assert.match(next.lastAction, /before/i);
+  assert.match(next.lastAction, /explanation/i);
+});
+
+test('teaching before assessment is rejected with a clear reason', () => {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  const next = teachLesson({
+    state: picked,
+    topic,
+    draft: { text: 'A lesson.', citations: ['cs2023-al'] },
+    timestamp: '2026-12-15T10:05:00Z',
+  });
+
+  assert.deepEqual(next.profile.lessons ?? [], []);
+  assert.match(next.lastAction, /before assessment|assess/i);
+});
+
+test('picking a Topic with unmet prerequisites is rejected with a clear reason', () => {
+  const state = startSession({ topics: fourSpines });
+  const byId = Object.fromEntries(fourSpines.map((t) => [t.id, t]));
+  const next = pickTopic({ state, topicsById: byId, topicId: 'al-02-structures-layout' });
+
+  assert.equal(next.currentTopicId, null);
+  assert.match(next.lastAction, /unmet prerequisite/i);
+});
+
+test('probe prompt is distinct from explanation prompt and does not teach new facts', () => {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  const afterExplain = assessExplanation({
+    state: picked,
+    topic,
+    response: 'good',
+    scores: scores(),
+    timestamp: '2026-12-15T10:00:00Z',
+  });
+
+  assert.notEqual(afterExplain.prompt, topic.explanation_prompt);
+  assert.equal(afterExplain.prompt, topic.probe_prompt);
+  assert.match(afterExplain.prompt, /situation|given/i);
+  // probe prompt should not contain teaching/explanation directives like "Cover:" used in explanation
+  assert.doesNotMatch(afterExplain.prompt, /Cover:/);
+});
+
+test('explanation pass + probe pass gives solid mastery level', () => {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  const explained = assessExplanation({
+    state: picked,
+    topic,
+    response: 'good explanation',
+    scores: scores(),
+    timestamp: '2026-12-15T10:00:00Z',
+  });
+  const probed = assessProbe({
+    state: explained,
+    topic,
+    response: 'applied with reasoning',
+    probe: probePassed(),
+    timestamp: '2026-12-15T10:10:00Z',
+  });
+
+  assert.equal(probed.profile.levels[topic.id], 'solid');
+  const probeEvidence = probed.profile.evidence.find((e) => e.kind === 'probe');
+  assert.ok(probeEvidence);
+  assert.equal(probeEvidence.verdict, 'pass');
+  assert.equal(probeEvidence.resultingLevel, 'solid');
+});
+
+test('probe fails when answer is correct but gives no reasoning', () => {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  const explained = assessExplanation({
+    state: picked,
+    topic,
+    response: 'good explanation',
+    scores: scores(),
+    timestamp: '2026-12-15T10:00:00Z',
+  });
+  const probed = assessProbe({
+    state: explained,
+    topic,
+    response: 'n*m',
+    probe: probeFailedNoReasoning(),
+    timestamp: '2026-12-15T10:10:00Z',
+  });
+
+  assert.equal(probed.profile.levels[topic.id], 'shaky');
+  const probeEvidence = probed.profile.evidence.find((e) => e.kind === 'probe');
+  assert.equal(probeEvidence.verdict, 'fail');
+  assert.match(probeEvidence.rationale.toLowerCase(), /reason/);
+});
+
+test('explanation fail then teach then probe pass stays gap', () => {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  const failed = assessExplanation({
+    state: picked,
+    topic,
+    response: 'wrong',
+    scores: scores({ Correctness: 'fail' }),
+    timestamp: '2026-12-15T10:00:00Z',
+  });
+  assert.equal(failed.profile.levels[topic.id], 'gap');
+
+  const taught = teachLesson({
+    state: failed,
+    topic,
+    draft: { text: 'Grounded lesson.', citations: ['cs2023-al'] },
+    timestamp: '2026-12-15T10:05:00Z',
+  });
+  assert.equal(taught.profile.lessons.length, 1);
+
+  const probed = assessProbe({
+    state: taught,
+    topic,
+    response: 'applied correctly with reasoning',
+    probe: probePassed(),
+    timestamp: '2026-12-15T10:10:00Z',
+  });
+
+  assert.equal(probed.profile.levels[topic.id], 'gap');
+  assert.match(probed.lastAction, /gap/);
+});
+
+test('a re-check that fails moves a solid Topic back to shaky', () => {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  const explained = assessExplanation({
+    state: picked, topic, response: 'good', scores: scores(), timestamp: '2026-12-15T10:00:00Z',
+  });
+  const solid = assessProbe({
+    state: explained, topic, response: 'good probe', probe: probePassed(), timestamp: '2026-12-15T10:10:00Z',
+  });
+  assert.equal(solid.profile.levels[topic.id], 'solid');
+
+  // explicit re-check: pick again
+  const repicked = pickTopic({ state: solid, topicsById, topicId: topic.id });
+  const rechecked = assessExplanation({
+    state: repicked,
+    topic,
+    response: 'now wrong',
+    scores: scores({ Correctness: 'fail' }),
+    timestamp: '2026-12-15T11:00:00Z',
+  });
+
+  assert.equal(rechecked.profile.levels[topic.id], 'shaky');
+  assert.match(rechecked.lastAction, /re-check|shaky/i);
+});
+
+test('learner override wins, records note alongside original verdict, and updates Mastery level', () => {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  const assessed = assessExplanation({
+    state: picked,
+    topic,
+    response: 'borderline answer',
+    scores: scores({ Mechanism: 'partial', Boundaries: 'partial' }),
+    timestamp: '2026-12-15T10:00:00Z',
+  });
+  assert.equal(assessed.profile.levels[topic.id], 'shaky');
+  const originalVerdict = assessed.profile.evidence[0].verdict;
+
+  const overridden = overrideEvidence({
+    state: assessed,
+    topicId: topic.id,
+    level: 'solid',
+    note: 'Learner demonstrated understanding verbally.',
+    timestamp: '2026-12-15T10:20:00Z',
+  });
+
+  assert.equal(overridden.profile.levels[topic.id], 'solid');
+  assert.equal(overridden.profile.evidence[0].verdict, originalVerdict);
+  assert.deepEqual(overridden.profile.evidence[0].override, {
+    level: 'solid',
+    note: 'Learner demonstrated understanding verbally.',
+    timestamp: '2026-12-15T10:20:00Z',
+  });
+  assert.match(overridden.lastAction, /override/i);
 });

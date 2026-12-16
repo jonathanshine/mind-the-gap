@@ -1,5 +1,5 @@
 {
-  "graph_version": 1,
+  "graph_version": 2,
   "status": "draft",
   "areas": [
     {
@@ -9,6 +9,227 @@
     }
   ],
   "topics": [
+    {
+      "id": "al-01-adt-representation",
+      "area": "complexity-ds",
+      "concept": "Abstract data types & representation independence",
+      "competency": "For a web feature, explain an abstract data type as a contract of operations separate from its representation, and justify which representation fits the required operations and constraints.",
+      "objectives": [
+        "Distinguish an ADT's operation contract from its concrete representation",
+        "Describe the core operations of common ADTs (map/dictionary, set, stack, queue) and what they promise",
+        "Choose a representation based on required operations, not incidental implementation details",
+        "Explain how representation independence lets an implementation change without breaking callers"
+      ],
+      "prerequisites": [],
+      "estimated_size": "S",
+      "explanation_prompt": "In your own words, explain abstract data types and representation independence for a web developer. Cover: what an ADT is, how/why separating contract from representation works, and a concrete example (for example a queue or map used in a web app). No multiple choice.",
+      "probe_prompt": "Given this situation: a web service uses a JavaScript array as a queue for background jobs, calling push() to enqueue and shift() to dequeue. As the queue grows to thousands of jobs, what ADT contract is needed, why does this representation become a problem, and what representation would you choose instead?",
+      "rubric": {
+        "Correctness": {
+          "key_points": [
+            "An ADT is defined by its operations/behavior (the contract), not by a specific data structure",
+            "Representation independence means callers depend on operations, so the implementation can change",
+            "Operation requirements (e.g., enqueue/dequeue, lookup) drive representation choice"
+          ],
+          "common_misconception": "An ADT is the same thing as a data structure like an array or linked list"
+        },
+        "Mechanism": {
+          "key_points": [
+            "The interface/contract hides representation details behind operations",
+            "Different representations satisfy the same ADT but have different cost/layout trade-offs",
+            "A mismatch between operations and representation creates avoidable cost or bugs"
+          ],
+          "common_misconception": "Any representation is equivalent as long as it stores the same values"
+        },
+        "Example": {
+          "key_points": [
+            "Concrete web or programming example names an ADT and at least one representation",
+            "Example shows how the same contract could be backed by different representations"
+          ],
+          "common_misconception": "Example lists data structures without tying them to an operation contract"
+        },
+        "Boundaries": {
+          "key_points": [
+            "Representation independence does not mean all representations have the same performance",
+            "The right ADT/representation depends on which operations are frequent",
+            "Abstraction leaks when callers rely on representation-specific behavior"
+          ],
+          "common_misconception": "Because the interface is abstract, performance and memory layout never matter"
+        }
+      },
+      "resources": [
+        {
+          "id": "cs2023-al",
+          "title": "ACM/IEEE CS2023 \u2014 Algorithmic Foundations",
+          "url": "https://csed.acm.org/algorithms-and-complexity/",
+          "authority_justification": "Primary professional curriculum; AL-Foundational defines ADTs, dictionaries, stacks, queues, sets, and representation-linked structures."
+        },
+        {
+          "id": "sicp-data-abstraction",
+          "title": "SICP 2e \u2014 Introduction to Data Abstraction",
+          "url": "https://sarabander.github.io/sicp/html/2_002e1.xhtml#g_t2_002e1",
+          "authority_justification": "Primary textbook by its authors; defines data abstraction and abstraction barriers separating use from representation."
+        },
+        {
+          "id": "mit-6006-data-structures",
+          "title": "MIT OCW 6.006 Spring 2020 \u2014 Data Structures (Lecture 2)",
+          "url": "https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/resources/lecture-2-data-structures-and-dynamic-arrays/",
+          "authority_justification": "Official university course lecture; introduces data structures as ways to support operations on data with explicit operation interfaces."
+        }
+      ],
+      "spine_version": 1,
+      "rubric_version": 1,
+      "status": "approved"
+    },
+    {
+      "id": "al-02-structures-layout",
+      "area": "complexity-ds",
+      "concept": "Arrays, linked lists & trees: layout and access trade-offs",
+      "competency": "For a web workload, compare arrays, linked lists, and trees by memory layout and operation costs, and choose a structure that matches the access and update pattern.",
+      "objectives": [
+        "Explain contiguous vs pointer-based memory layout for arrays and linked lists",
+        "Compare access, search, insert, and delete costs for arrays, linked lists, and search trees",
+        "Relate layout to locality and traversal behavior",
+        "Select a structure for a concrete access/update pattern and justify the trade-off"
+      ],
+      "prerequisites": [
+        "al-01-adt-representation"
+      ],
+      "estimated_size": "M",
+      "explanation_prompt": "In your own words, explain arrays, linked lists, and trees for a web developer. Cover: what each structure is, how/why their memory layout leads to different access and update costs, and a concrete example. No multiple choice.",
+      "probe_prompt": "Given this situation: an API keeps a list of recent notifications. It mostly appends new items, occasionally removes one from the middle by id, and frequently renders the whole list in order. Which structure would you choose, what are the trade-offs, and when would a different structure win?",
+      "rubric": {
+        "Correctness": {
+          "key_points": [
+            "Arrays store elements contiguously; linked lists store nodes connected by pointers/references",
+            "Trees organize values hierarchically; search trees support ordered lookup/insert/delete by key",
+            "Operation costs differ by structure and by where the operation happens"
+          ],
+          "common_misconception": "Linked lists are always faster than arrays for inserts"
+        },
+        "Mechanism": {
+          "key_points": [
+            "Contiguous layout gives indexed access and locality but can make middle inserts/deletes costly",
+            "Pointer-based layout makes local relinking cheap once a node is found but traversal/search costs pointers and locality",
+            "Tree shape/height determines search cost; balanced trees keep operations logarithmic"
+          ],
+          "common_misconception": "Big-O cost is the only factor; memory layout and locality do not matter"
+        },
+        "Example": {
+          "key_points": [
+            "Example uses a realistic web or systems scenario with stated access/update pattern",
+            "Example explains why the chosen structure fits that pattern"
+          ],
+          "common_misconception": "Example names a structure but gives no workload or operation pattern"
+        },
+        "Boundaries": {
+          "key_points": [
+            "No single structure wins for every workload; the access pattern decides",
+            "Middle insert/delete in a linked list is cheap only after finding the position",
+            "Tree benefits depend on ordering/balancing needs and implementation overhead"
+          ],
+          "common_misconception": "A tree is always the best default because it is 'more advanced'"
+        }
+      },
+      "resources": [
+        {
+          "id": "cs2023-al",
+          "title": "ACM/IEEE CS2023 \u2014 Algorithmic Foundations",
+          "url": "https://csed.acm.org/algorithms-and-complexity/",
+          "authority_justification": "Primary professional curriculum; AL-Foundational covers arrays, records/structs, linked lists, and binary/n-ary/search trees."
+        },
+        {
+          "id": "mit-6006-data-structures",
+          "title": "MIT OCW 6.006 Spring 2020 \u2014 Data Structures (Lecture 2)",
+          "url": "https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/resources/lecture-2-data-structures-and-dynamic-arrays/",
+          "authority_justification": "Official university course lecture; compares sequence data structures and dynamic arrays with operation costs."
+        },
+        {
+          "id": "mit-6006-binary-trees",
+          "title": "MIT OCW 6.006 Spring 2020 \u2014 Binary Trees (Lectures 6-7)",
+          "url": "https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/resources/lecture-6-binary-trees-part-1/",
+          "authority_justification": "Official university course lecture; explains binary tree structure, traversal, and height-based operation costs."
+        }
+      ],
+      "spine_version": 1,
+      "rubric_version": 1,
+      "status": "approved"
+    },
+    {
+      "id": "al-03-hashing-hash-maps",
+      "area": "complexity-ds",
+      "concept": "Hashing & hash maps",
+      "competency": "For a web workload that needs fast key-based lookup, explain how hash maps work, how collisions are handled, and when expected constant-time behavior breaks down.",
+      "objectives": [
+        "Explain how a hash function maps a key to a bucket/index",
+        "Describe collision handling (chaining or probing) and why it is required",
+        "Distinguish expected average-case lookup from worst-case behavior and resize/rehash costs",
+        "Choose a hash map when key lookup dominates and name conditions that make another structure better"
+      ],
+      "prerequisites": [
+        "al-01-adt-representation",
+        "al-02-structures-layout"
+      ],
+      "estimated_size": "M",
+      "explanation_prompt": "In your own words, explain hashing and hash maps for a web developer. Cover: what a hash map is, how/why hashing and collision handling work, and a concrete example. No multiple choice.",
+      "probe_prompt": "Given this situation: an in-memory session store looks up sessions by session id on every request. Explain why a hash map is a good default, what happens when many keys collide or the table grows, and one case where an ordered tree-based map would be a better choice.",
+      "rubric": {
+        "Correctness": {
+          "key_points": [
+            "A hash function turns a key into an index/bucket for storage and lookup",
+            "Collisions are possible when different keys map to the same bucket and must be handled",
+            "Hash maps provide expected average-case constant-time lookup/insert/delete under good hashing and load"
+          ],
+          "common_misconception": "A hash function guarantees every key gets a unique bucket"
+        },
+        "Mechanism": {
+          "key_points": [
+            "Collision strategies include chaining (list/structure per bucket) or open addressing/probing",
+            "Load factor and resizing/rehashing control performance as entries grow",
+            "Worst-case degrades when many keys collide or when resizing occurs"
+          ],
+          "common_misconception": "Hash map operations are always O(1) in every case"
+        },
+        "Example": {
+          "key_points": [
+            "Concrete example uses key-based lookup (e.g., session/user/cache by id)",
+            "Example connects key lookup need to hash map choice"
+          ],
+          "common_misconception": "Example treats a hash map as an ordered list or as magic with no key-to-bucket step"
+        },
+        "Boundaries": {
+          "key_points": [
+            "Hash maps do not maintain sorted order; ordered/range queries need a different structure",
+            "Hash quality, collision strategy, and load factor affect real performance and memory",
+            "Average-case O(1) does not eliminate worst-case or resize costs"
+          ],
+          "common_misconception": "Hash maps are always the best structure for any collection"
+        }
+      },
+      "resources": [
+        {
+          "id": "cs2023-al",
+          "title": "ACM/IEEE CS2023 \u2014 Algorithmic Foundations",
+          "url": "https://csed.acm.org/algorithms-and-complexity/",
+          "authority_justification": "Primary professional curriculum; AL-Foundational covers hash tables/maps, collision resolution, and complexity implications."
+        },
+        {
+          "id": "mit-6006-hashing",
+          "title": "MIT OCW 6.006 Spring 2020 \u2014 Hashing (Lecture 4)",
+          "url": "https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/resources/lecture-4-hashing/",
+          "authority_justification": "Official university course lecture; explains hash functions, table indexing, collisions, and expected performance."
+        },
+        {
+          "id": "mit-6006-hashing-notes",
+          "title": "MIT OCW 6.006 Spring 2020 \u2014 Hashing lecture notes",
+          "url": "https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/resources/mit6_006s20_lec4/",
+          "authority_justification": "Official MIT OCW lecture notes; provides the formal lecture-note treatment of hashing and collision resolution used in the course."
+        }
+      ],
+      "spine_version": 1,
+      "rubric_version": 1,
+      "status": "approved"
+    },
     {
       "id": "al-06-asymptotic-complexity",
       "area": "complexity-ds",
@@ -23,7 +244,7 @@
       "prerequisites": [],
       "estimated_size": "S/M",
       "explanation_prompt": "In your own words, explain asymptotic complexity for a web developer. Cover: what it is, how/why it works, and a concrete example. No multiple choice.",
-      "probe_prompt": "Given this situation: an endpoint loops over n users and for each one does a linear scan over m posts — what happens as both grow, what would you choose instead, and why?",
+      "probe_prompt": "Given this situation: an endpoint loops over n users and for each one does a linear scan over m posts \u2014 what happens as both grow, what would you choose instead, and why?",
       "rubric": {
         "Correctness": {
           "key_points": [
@@ -59,7 +280,7 @@
       "resources": [
         {
           "id": "cs2023-al",
-          "title": "ACM/IEEE CS2023 — Algorithmic Foundations",
+          "title": "ACM/IEEE CS2023 \u2014 Algorithmic Foundations",
           "url": "https://csed.acm.org/algorithms-and-complexity/",
           "authority_justification": "Primary professional curriculum; defines the AL-Complexity knowledge unit."
         },
@@ -71,7 +292,7 @@
         },
         {
           "id": "sicp-orders-growth",
-          "title": "SICP 2e — Orders of Growth",
+          "title": "SICP 2e \u2014 Orders of Growth",
           "url": "https://sarabander.github.io/sicp/html/index.xhtml",
           "authority_justification": "Primary textbook by its authors; canonical treatment of orders of growth."
         }

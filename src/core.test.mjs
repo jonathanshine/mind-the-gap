@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   assessExplanation,
   blankProfile,
+  blockedTopics,
   computeVerdict,
   formatStatePanel,
   pickTopic,
@@ -12,6 +13,7 @@ import {
   startSession,
   teachLesson,
   validateLessonDraft,
+  validateTopicGraph,
 } from './core.mjs';
 
 const asymptoticComplexity = {
@@ -247,6 +249,124 @@ test('only one clarifying follow-up is allowed when an answer is ambiguous', () 
   assert.equal(second.clarificationsRemaining, 0);
   assert.match(second.lastAction, /at most one clarifying follow-up/i);
   assert.equal(second.clarificationQuestions.length, 1);
+});
+
+const fourSpines = [
+  {
+    id: 'al-01-adt-representation',
+    concept: 'Abstract data types & representation independence',
+    area: 'complexity-ds',
+    prerequisites: [],
+    estimated_size: 'S',
+    status: 'approved',
+    spine_version: 1,
+    rubric_version: 1,
+  },
+  {
+    id: 'al-02-structures-layout',
+    concept: 'Arrays, linked lists & trees: layout and access trade-offs',
+    area: 'complexity-ds',
+    prerequisites: ['al-01-adt-representation'],
+    estimated_size: 'M',
+    status: 'approved',
+    spine_version: 1,
+    rubric_version: 1,
+  },
+  {
+    id: 'al-03-hashing-hash-maps',
+    concept: 'Hashing & hash maps',
+    area: 'complexity-ds',
+    prerequisites: ['al-01-adt-representation', 'al-02-structures-layout'],
+    estimated_size: 'M',
+    status: 'approved',
+    spine_version: 1,
+    rubric_version: 1,
+  },
+  {
+    id: 'al-06-asymptotic-complexity',
+    concept: 'Asymptotic complexity & growth rates',
+    area: 'complexity-ds',
+    prerequisites: [],
+    estimated_size: 'S/M',
+    status: 'approved',
+    spine_version: 1,
+    rubric_version: 1,
+  },
+];
+
+test('validateTopicGraph rejects a cycle in prerequisite edges', () => {
+  const cyclic = [
+    { id: 'a', prerequisites: ['b'], status: 'approved' },
+    { id: 'b', prerequisites: ['a'], status: 'approved' },
+  ];
+  assert.throws(() => validateTopicGraph(cyclic), /cycle/i);
+});
+
+test('planNextUp ranks ready non-solid topics by need bucket then unlock impact then stable tiebreak', () => {
+  const profile = blankProfile(fourSpines);
+  // make al-06 shaky (known but not solid) and leave others unknown
+  profile.levels['al-06-asymptotic-complexity'] = 'shaky';
+  // al-01 is unknown and unlocks al-02 and al-03 (impact 2); al-06 is shaky (lower need) and unlocks nothing
+  const plan = planNextUp({ profile, topics: fourSpines });
+
+  assert.deepEqual(plan.map((entry) => entry.topicId), [
+    'al-01-adt-representation',
+    'al-06-asymptotic-complexity',
+  ]);
+  assert.ok(plan.every((entry) => entry.ready === true));
+  assert.ok(plan.every((entry) => entry.level !== 'solid'));
+  // reason lines are present and single-line
+  for (const entry of plan) {
+    assert.equal(typeof entry.reason, 'string');
+    assert.equal(entry.reason.includes('\n'), false);
+    assert.match(entry.reason.toLowerCase(), /ready/);
+  }
+  // unlock impact is reflected as a reason signal for the top entry
+  assert.match(plan[0].reason.toLowerCase(), /unlock/);
+});
+
+test('blockedTopics shows blocked Topic with unmet prerequisite chain, not as next up', () => {
+  const profile = blankProfile(fourSpines);
+  // al-01 unknown means al-02 blocked (needs al-01), al-03 blocked (needs al-01, al-02)
+  const plan = planNextUp({ profile, topics: fourSpines });
+  const blocked = blockedTopics({ profile, topics: fourSpines });
+
+  assert.deepEqual(plan.map((e) => e.topicId), [
+    'al-01-adt-representation',
+    'al-06-asymptotic-complexity',
+  ]);
+  const blockedIds = blocked.map((e) => e.topicId);
+  assert.deepEqual(blockedIds, ['al-02-structures-layout', 'al-03-hashing-hash-maps']);
+  for (const entry of blocked) {
+    assert.equal(entry.ready, false);
+    assert.ok(Array.isArray(entry.unmetPrerequisiteChain));
+    assert.ok(entry.unmetPrerequisiteChain.length > 0);
+    // chain contains the unmet prerequisite ids
+    assert.ok(entry.unmetPrerequisiteChain.includes('al-01-adt-representation'));
+  }
+  // al-02's direct unmet is al-01; al-03's chain includes al-01 and al-02
+  const al03 = blocked.find((e) => e.topicId === 'al-03-hashing-hash-maps');
+  assert.ok(al03.unmetPrerequisiteChain.includes('al-02-structures-layout'));
+});
+
+test('formatStatePanel shows blocked topics with unmet prerequisite chain', () => {
+  const profile = blankProfile(fourSpines);
+  const state = {
+    profile,
+    plan: planNextUp({ profile, topics: fourSpines }),
+    blocked: blockedTopics({ profile, topics: fourSpines }),
+    lastAction: 'Planned next up.',
+  };
+  const byId = Object.fromEntries(fourSpines.map((t) => [t.id, t]));
+  const panel = formatStatePanel(state, byId);
+
+  assert.match(panel, /Blocked:/);
+  assert.match(panel, /Arrays, linked lists & trees/);
+  assert.match(panel, /unmet/i);
+  assert.match(panel, /al-01-adt-representation|Abstract data types/);
+  // blocked topic must not appear in Next up section as a suggestion line? It appears in Blocked section.
+  // Ensure next up lists only ready ones
+  assert.match(panel, /Next up:/);
 });
 
 function gapState() {

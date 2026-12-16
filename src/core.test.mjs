@@ -10,6 +10,8 @@ import {
   reportSelfReport,
   requestClarification,
   startSession,
+  teachLesson,
+  validateLessonDraft,
 } from './core.mjs';
 
 const asymptoticComplexity = {
@@ -22,6 +24,11 @@ const asymptoticComplexity = {
   rubric_version: 1,
   explanation_prompt:
     'In your own words, explain asymptotic complexity for a web developer. Cover: what it is, how/why it works, and a concrete example. No multiple choice.',
+  resources: [
+    { id: 'cs2023-al', title: 'ACM/IEEE CS2023 — Algorithmic Foundations', url: 'https://csed.acm.org/algorithms-and-complexity/', authority_justification: 'Primary professional curriculum; defines the AL-Complexity knowledge unit.' },
+    { id: 'mit-6-006-calendar', title: 'MIT OCW 6.006 Spring 2020 calendar', url: 'https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/pages/calendar/', authority_justification: 'Official university course calendar; introduces performance measures and complexity.' },
+    { id: 'sicp-orders-growth', title: 'SICP 2e — Orders of Growth', url: 'https://sarabander.github.io/sicp/html/index.xhtml', authority_justification: 'Primary textbook by its authors; canonical treatment of orders of growth.' }
+  ],
 };
 
 const topics = [asymptoticComplexity];
@@ -240,4 +247,137 @@ test('only one clarifying follow-up is allowed when an answer is ambiguous', () 
   assert.equal(second.clarificationsRemaining, 0);
   assert.match(second.lastAction, /at most one clarifying follow-up/i);
   assert.equal(second.clarificationQuestions.length, 1);
+});
+
+function gapState() {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  return assessExplanation({
+    state: picked,
+    topic,
+    response: 'wrong',
+    scores: scores({ Correctness: 'fail' }),
+    timestamp: '2026-12-15T10:00:00Z',
+  });
+}
+
+test('validateLessonDraft rejects a generated lesson with a raw URL before saving', () => {
+  const result = validateLessonDraft({
+    topic,
+    draft: {
+      text: 'Read more at https://example.com/bigo for the real answer.',
+      citations: ['cs2023-al'],
+    },
+  });
+
+  assert.deepEqual(result, {
+    ok: false,
+    reason: 'A raw URL appeared in generated text. Cite spine resource ids only.',
+  });
+});
+
+test('validateLessonDraft rejects a lesson citing any resource id not in the Topic Spine', () => {
+  const result = validateLessonDraft({
+    topic,
+    draft: {
+      text: 'Big-O is an upper growth bound.',
+      citations: ['cs2023-al', 'invented-blog'],
+    },
+  });
+
+  assert.deepEqual(result, {
+    ok: false,
+    reason: "Citation(s) not in this topic's spine: invented-blog. LLM cannot introduce resources.",
+  });
+});
+
+test('validateLessonDraft rejects a lesson with no Spine citations', () => {
+  const result = validateLessonDraft({
+    topic,
+    draft: {
+      text: 'Big-O is an upper growth bound.',
+      citations: [],
+    },
+  });
+
+  assert.deepEqual(result, {
+    ok: false,
+    reason: 'Lesson has no spine citations. Every claim needs a resource id.',
+  });
+});
+
+test('teachLesson rejects an invalid draft before saving and records the rejection reason', () => {
+  const state = gapState();
+  const next = teachLesson({
+    state,
+    topic,
+    draft: {
+      text: 'See https://example.com and trust me.',
+      citations: ['invented-blog'],
+    },
+    timestamp: '2026-12-15T10:05:00Z',
+  });
+
+  assert.deepEqual(next.profile.lessons ?? [], []);
+  assert.match(next.lastAction, /rejected/i);
+  assert.match(next.lastAction, /raw URL/i);
+});
+
+test('teachLesson saves a valid lesson with versions and cited resource ids', () => {
+  const state = gapState();
+  const next = teachLesson({
+    state,
+    topic,
+    draft: {
+      text: 'Big-O describes an upper growth bound as input size grows. Drop constants and lower-order terms.',
+      citations: ['cs2023-al', 'sicp-orders-growth'],
+    },
+    timestamp: '2026-12-15T10:05:00Z',
+  });
+
+  assert.deepEqual(next.profile.lessons, [
+    {
+      topicId: 'al-06-asymptotic-complexity',
+      spineVersion: 1,
+      rubricVersion: 1,
+      citedResourceIds: ['cs2023-al', 'sicp-orders-growth'],
+      generatedAt: '2026-12-15T10:05:00Z',
+      text: 'Big-O describes an upper growth bound as input size grows. Drop constants and lower-order terms.',
+    },
+  ]);
+  assert.match(next.lastAction, /saved grounded lesson/i);
+});
+
+test('teachLesson reuses a saved lesson when the Spine version is unchanged', () => {
+  const state = gapState();
+  const saved = teachLesson({
+    state,
+    topic,
+    draft: {
+      text: 'Original grounded lesson.',
+      citations: ['cs2023-al'],
+    },
+    timestamp: '2026-12-15T10:05:00Z',
+  });
+
+  const reused = teachLesson({
+    state: saved,
+    topic,
+    draft: {
+      text: 'A different regenerated lesson that should not be saved.',
+      citations: ['mit-6-006-calendar'],
+    },
+    timestamp: '2026-12-15T10:06:00Z',
+  });
+
+  assert.equal(reused.profile.lessons.length, 1);
+  assert.deepEqual(reused.profile.lessons[0], {
+    topicId: 'al-06-asymptotic-complexity',
+    spineVersion: 1,
+    rubricVersion: 1,
+    citedResourceIds: ['cs2023-al'],
+    generatedAt: '2026-12-15T10:05:00Z',
+    text: 'Original grounded lesson.',
+  });
+  assert.match(reused.lastAction, /reused/i);
+  assert.match(reused.lastAction, /same spine version/i);
 });

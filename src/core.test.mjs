@@ -376,6 +376,13 @@ test('formatStatePanel shows blocked topics with unmet prerequisite chain', () =
   assert.match(panel, /Next up:/);
 });
 
+function explainedState({ response = 'good', scoreOverrides = {}, timestamp = '2026-12-15T10:00:00Z' } = {}) {
+  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
+  return assessExplanation({
+    state: picked, topic, response, scores: scores(scoreOverrides), timestamp,
+  });
+}
+
 function gapState() {
   const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
   return assessExplanation({
@@ -562,14 +569,6 @@ function probeFailedNoReasoning() {
   };
 }
 
-function probeFailed() {
-  return {
-    application: 'fail',
-    reasoning: 'fail',
-    rationale: 'Incorrect application.',
-  };
-}
-
 test('assessProbe is rejected before an explanation', () => {
   const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
   const next = assessProbe({
@@ -704,10 +703,7 @@ test('explanation fail then teach then probe pass stays gap', () => {
 });
 
 test('a re-check that fails moves a solid Topic back to shaky', () => {
-  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
-  const explained = assessExplanation({
-    state: picked, topic, response: 'good', scores: scores(), timestamp: '2026-12-15T10:00:00Z',
-  });
+  const explained = explainedState();
   const solid = assessProbe({
     state: explained, topic, response: REASONED_PROBE_RESPONSE, probe: probePassed(), timestamp: '2026-12-15T10:10:00Z',
   });
@@ -774,15 +770,12 @@ test('reduce is a pure action seam: illegal transitions are rejected, not silent
 });
 
 test('probe fails a bare correct guess even when a stub reports application and reasoning pass', () => {
-  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
-  const explained = assessExplanation({
-    state: picked, topic, response: 'good', scores: scores(), timestamp: '2026-12-15T10:00:00Z',
-  });
+  const explained = explainedState();
   const probed = assessProbe({
     state: explained,
     topic,
     response: 'n*m',
-    probe: { application: 'pass', reasoning: 'pass', rationale: 'Correct application with reasoning.' },
+    probe: probePassed(),
     timestamp: '2026-12-15T10:10:00Z',
   });
 
@@ -797,10 +790,7 @@ test('probe fails when the judge gives no rationale for reasoning', () => {
 });
 
 test('a second failed re-check without re-picking stays shaky', () => {
-  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
-  const explained = assessExplanation({
-    state: picked, topic, response: 'good', scores: scores(), timestamp: '2026-12-15T10:00:00Z',
-  });
+  const explained = explainedState();
   const solid = assessProbe({
     state: explained, topic, response: REASONED_PROBE_RESPONSE,
     probe: probePassed(), timestamp: '2026-12-15T10:10:00Z',
@@ -858,10 +848,7 @@ test('override requires a valid Mastery level, preserves earlier notes, and show
 });
 
 test('state panel shows the current prompt including the transfer probe scenario', () => {
-  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
-  const explained = assessExplanation({
-    state: picked, topic, response: 'good', scores: scores(), timestamp: '2026-12-15T10:00:00Z',
-  });
+  const explained = explainedState();
 
   const panel = formatStatePanel(explained, { [topic.id]: topic });
   assert.match(panel, /Prompt:/);
@@ -886,10 +873,7 @@ test('probe rejection and action messages reflect the actual resulting level', (
 });
 
 test('re-check is an explicit action for a solid Topic; pickTopic refuses solid Topics', () => {
-  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
-  const explained = assessExplanation({
-    state: picked, topic, response: 'good', scores: scores(), timestamp: '2026-12-15T10:00:00Z',
-  });
+  const explained = explainedState();
   const solid = assessProbe({
     state: explained, topic, response: REASONED_PROBE_RESPONSE,
     probe: probePassed(), timestamp: '2026-12-15T10:10:00Z',
@@ -948,10 +932,7 @@ test('probe reasoning is enforced in the core, not only by caller-supplied verdi
 });
 
 test('override targets the selected Evidence record, requires a note, and preserves the original verdict', () => {
-  const picked = pickTopic({ state: baseState(), topicsById, topicId: topic.id });
-  const explained = assessExplanation({
-    state: picked, topic, response: 'good', scores: scores(), timestamp: '2026-12-15T10:00:00Z',
-  });
+  const explained = explainedState();
   const probed = assessProbe({
     state: explained, topic, response: REASONED_PROBE_RESPONSE,
     probe: probePassed(), timestamp: '2026-12-15T10:10:00Z',

@@ -270,9 +270,14 @@ function lastExplanationFor(state, topicId) {
     .find((e) => e.topicId === topicId && e.kind === 'explanation');
 }
 
-function appendEvidence(next, fields) {
+function appendEvidence(next, { kind, topic, state, ...fields }) {
   next.profile.evidence.push({
     id: `ev-${next.profile.evidence.length + 1}`,
+    kind,
+    topicId: topic.id,
+    spineVersion: topic.spine_version,
+    rubricVersion: topic.rubric_version,
+    prompt: state.prompt ?? topic[`${kind}_prompt`],
     ...fields,
     override: null,
   });
@@ -405,11 +410,9 @@ export function reduce(state, action) {
       const next = cloneState(state);
       appendEvidence(next, {
         kind: 'explanation',
-        topicId: topic.id,
-        spineVersion: topic.spine_version,
-        rubricVersion: topic.rubric_version,
+        topic,
+        state,
         timestamp: action.timestamp,
-        prompt: state.prompt ?? topic.explanation_prompt,
         response: action.response,
         scores: resolvedScores.map((score) => ({
           dimension: score.dimension,
@@ -489,11 +492,9 @@ export function reduce(state, action) {
       const next = cloneState(state);
       appendEvidence(next, {
         kind: 'probe',
-        topicId: topic.id,
-        spineVersion: topic.spine_version,
-        rubricVersion: topic.rubric_version,
+        topic,
+        state,
         timestamp,
-        prompt: state.prompt ?? topic.probe_prompt,
         response,
         scores: [
           { dimension: 'Application', result: application, rationale },
@@ -575,36 +576,38 @@ export function reduce(state, action) {
   }
 }
 
-export function pickTopic({ state, topicsById, topicId }) {
-  return reduce(state, { type: 'PICK_TOPIC', topicsById, topicId });
+// Named action entry points over the pure reduce seam, for callers that prefer
+// domain verbs to action objects. All forward their payload unchanged.
+export function pickTopic({ state, ...action }) {
+  return reduce(state, { type: 'PICK_TOPIC', ...action });
 }
 
-export function recheckTopic({ state, topicsById, topicId }) {
-  return reduce(state, { type: 'RECHECK_TOPIC', topicsById, topicId });
+export function recheckTopic({ state, ...action }) {
+  return reduce(state, { type: 'RECHECK_TOPIC', ...action });
 }
 
-export function requestClarification({ state, topicId, question }) {
-  return reduce(state, { type: 'REQUEST_CLARIFICATION', topicId, question });
+export function requestClarification({ state, ...action }) {
+  return reduce(state, { type: 'REQUEST_CLARIFICATION', ...action });
 }
 
-export function assessExplanation({ state, topic, topics, response, scores, judgement, timestamp }) {
-  return reduce(state, { type: 'ASSESS_EXPLANATION', topic, topics, response, scores, judgement, timestamp });
+export function assessExplanation({ state, ...action }) {
+  return reduce(state, { type: 'ASSESS_EXPLANATION', ...action });
 }
 
-export function teachLesson({ state, topic, draft, timestamp, topics }) {
-  return reduce(state, { type: 'TEACH', topic, draft, timestamp, topics });
+export function teachLesson({ state, ...action }) {
+  return reduce(state, { type: 'TEACH', ...action });
 }
 
-export function assessProbe({ state, topic, topics, response, probe, timestamp }) {
-  return reduce(state, { type: 'ASSESS_PROBE', topic, topics, response, probe, timestamp });
+export function assessProbe({ state, ...action }) {
+  return reduce(state, { type: 'ASSESS_PROBE', ...action });
 }
 
 export function overrideEvidence({ state, ...action }) {
   return reduce(state, { type: 'OVERRIDE_EVIDENCE', ...action });
 }
 
-export function reportSelfReport({ state, topicId, value, timestamp, topics }) {
-  return reduce(state, { type: 'REPORT_SELF_REPORT', topicId, value, timestamp, topics });
+export function reportSelfReport({ state, ...action }) {
+  return reduce(state, { type: 'REPORT_SELF_REPORT', ...action });
 }
 
 export function formatStatePanel(state, topicsById = {}) {

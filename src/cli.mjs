@@ -1,14 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  assessExplanation,
-  assessProbe,
-  formatStatePanel,
-  pickTopic,
-  startSession,
-  teachLesson,
-} from './core.mjs';
+import { formatStatePanel, reduce, startSession } from './core.mjs';
 
 function loadTopicGraph(filePath) {
   const raw = fs.readFileSync(filePath, 'utf8');
@@ -24,93 +17,98 @@ function writeJson(filePath, value) {
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 }
 
+function explanationScores(verdict) {
+  const result = verdict === 'fail' ? 'fail' : 'pass';
+  return [
+    { dimension: 'Correctness', result, rationale: `Correctness: ${result}` },
+    { dimension: 'Mechanism', result: verdict === 'borderline' ? 'partial' : result, rationale: 'Growth reasoning' },
+    { dimension: 'Example', result: verdict === 'borderline' ? 'partial' : result, rationale: 'Concrete web example' },
+    { dimension: 'Boundaries', result, rationale: 'Limits and trade-offs' },
+  ];
+}
+
 function runDemo(graph, topicsById) {
-  const topicId = 'al-06-asymptotic-complexity';
-  const topic = topicsById[topicId];
-  let state = startSession({ topics: graph.topics });
+  const at = () => new Date().toISOString();
+  const blank = () => startSession({ topics: graph.topics });
+  // Prefer the standalone root Topic intended for the first demo (no dependents to unlock).
+  const plan = blank().plan;
+  const firstTopicId = (plan.find((entry) => entry.unlockImpact === 0) ?? plan[0]).topicId;
+  const topic = topicsById[firstTopicId];
+  const pick = (state) => reduce(state, { type: 'PICK_TOPIC', topicsById, topicId: firstTopicId });
 
-  state = pickTopic({ state, topicsById, topicId });
-  state = assessExplanation({
-    state,
-    topic,
-    topics: graph.topics,
-    response:
-      'Big-O describes how cost grows with input size n. You count dominant operations and drop constants/lower-order terms. Example: scanning n users and m posts is O(n*m); indexing posts by user can reduce it. For small n constants matter and space can trade off with time.',
-    scores: [
-      { dimension: 'Correctness', result: 'pass', rationale: 'Defines growth with input size and bounds.' },
-      { dimension: 'Mechanism', result: 'pass', rationale: 'Explains dominant operations and dropping constants.' },
-      { dimension: 'Example', result: 'pass', rationale: 'Concrete web example matches the bound.' },
-      { dimension: 'Boundaries', result: 'pass', rationale: 'Notes small-n and space/time trade-off.' },
-    ],
-    timestamp: new Date().toISOString(),
-  });
+  const passingExplanation =
+    'Cost grows with input size n. Count dominant operations and drop constants and lower-order terms before comparing growth rates; for example scanning n users and m posts is O(n*m), while indexing posts by user reduces the work. For small n constants can still dominate, and space trades off with time.';
+  const passingProbe =
+    'As n and m grow the nested loop does n*m work, so I would index posts by user to avoid scanning all posts each time. That changes the dominant operation count from quadratic toward linear, though small n may still favour the simple scan.';
+  const draft = {
+    text: 'Compare algorithms by how their dominant operation count grows with input size, dropping constants and lower-order terms.',
+    citations: (topic.resources ?? []).slice(0, 2).map((r) => r.id),
+  };
 
-  // Teach is only for gaps; demo the gap->teach->probe-stays-gap path on a second run.
-  let gap = startSession({ topics: graph.topics });
-  gap = pickTopic({ state: gap, topicsById, topicId });
-  gap = assessExplanation({
-    state: gap,
-    topic,
-    topics: graph.topics,
-    response: 'It is how fast code runs.',
-    scores: [
-      { dimension: 'Correctness', result: 'fail', rationale: 'Confuses growth bound with runtime.' },
-      { dimension: 'Mechanism', result: 'partial', rationale: 'No dominant-operation reasoning.' },
-      { dimension: 'Example', result: 'partial', rationale: 'No concrete example.' },
-      { dimension: 'Boundaries', result: 'fail', rationale: 'No limits stated.' },
-    ],
-    timestamp: new Date().toISOString(),
+  // 1. Happy path: explanation pass + probe pass -> solid.
+  let solid = pick(blank());
+  solid = reduce(solid, {
+    type: 'ASSESS_EXPLANATION', topic, topics: graph.topics,
+    response: passingExplanation, scores: explanationScores('pass'), timestamp: at(),
   });
-  gap = teachLesson({
-    state: gap,
-    topic,
-    draft: {
-      text: 'Asymptotic complexity describes how an algorithm\'s cost grows with input size n, focusing on dominant operations rather than exact milliseconds. Compare growth rates by dropping constants and lower-order terms.',
-      citations: ['cs2023-al', 'sicp-orders-growth'],
-    },
-    timestamp: new Date().toISOString(),
-  });
-  gap = assessProbe({
-    state: gap,
-    topic,
-    topics: graph.topics,
-    response: 'It becomes n*m growth; index posts by user to avoid the inner scan, because each lookup becomes constant-time on average.',
-    probe: { application: 'pass', reasoning: 'pass', rationale: 'Correct application with reasoning.' },
-    timestamp: new Date().toISOString(),
+  const awaitingProbe = solid;
+  solid = reduce(solid, {
+    type: 'ASSESS_PROBE', topic, topics: graph.topics, response: passingProbe,
+    probe: { application: 'pass', reasoning: 'pass', rationale: 'Applies growth reasoning to the scenario.' },
+    timestamp: at(),
   });
 
-  // Final demo state: pass explanation + pass probe => solid.
-  state = assessProbe({
-    state,
-    topic,
-    topics: graph.topics,
-    response: 'As n and m grow the nested loop does n*m work. Use an index/map from user id to posts so each user lookup is constant-time on average, reducing total work.',
-    probe: { application: 'pass', reasoning: 'pass', rationale: 'Correct application and reasoning.' },
-    timestamp: new Date().toISOString(),
+  // 2. Explicit re-check of the solid Topic that fails -> shaky.
+  let recheck = pick(solid);
+  recheck = reduce(recheck, {
+    type: 'ASSESS_EXPLANATION', topic, topics: graph.topics,
+    response: 'It is how fast the code runs.',
+    scores: explanationScores('fail'), timestamp: at(),
   });
 
-  return { state, gapDemoState: gap };
+  // 3. Learner override with a recorded note wins.
+  let overridden = reduce(recheck, {
+    type: 'OVERRIDE_EVIDENCE', topicId: firstTopicId, level: 'solid',
+    note: 'Demonstrated the concept verbally.', timestamp: at(), topics: graph.topics,
+  });
+
+  // 4. Gap path: fail -> teach -> probe pass -> still gap.
+  let gapSession = pick(blank());
+  gapSession = reduce(gapSession, {
+    type: 'ASSESS_EXPLANATION', topic, topics: graph.topics,
+    response: 'It is how fast the code runs.',
+    scores: explanationScores('fail'), timestamp: at(),
+  });
+  gapSession = reduce(gapSession, { type: 'TEACH', topic, draft, timestamp: at(), topics: graph.topics });
+  gapSession = reduce(gapSession, {
+    type: 'ASSESS_PROBE', topic, topics: graph.topics, response: passingProbe,
+    probe: { application: 'pass', reasoning: 'pass', rationale: 'Applies growth reasoning to the scenario.' },
+    timestamp: at(),
+  });
+
+  return { solid, awaitingProbe, recheck, overridden, gapSession };
 }
 
 function main() {
   const cwd = process.cwd();
-  const graphPath = path.join(cwd, 'data', 'topic-graph.json');
-  const graph = loadTopicGraph(graphPath);
+  const graph = loadTopicGraph(path.join(cwd, 'data', 'topic-graph.json'));
   const topicsById = Object.fromEntries(graph.topics.map((topic) => [topic.id, topic]));
-  const demo = process.argv.includes('--demo');
 
-  if (demo) {
-    const { state, gapDemoState } = runDemo(graph, topicsById);
+  if (process.argv.includes('--demo')) {
+    const { solid, awaitingProbe, recheck, overridden, gapSession } = runDemo(graph, topicsById);
+    for (const [title, state] of [
+      ['Passing explanation, awaiting transfer probe', awaitingProbe],
+      ['Passing explanation + passing probe', solid],
+      ['Failed re-check of solid Topic', recheck],
+      ['Learner override with note', overridden],
+      ['Failed explanation -> teach -> passing probe', gapSession],
+    ]) {
+      process.stdout.write(`\n=== ${title} ===\n${formatStatePanel(state, topicsById)}\n`);
+    }
     writeJson(path.join(cwd, 'state', 'session.json'), {
       graph_version: graph.graph_version,
-      ...state,
-      demo: {
-        gapPathFinalLevel: gapDemoState.profile.levels['al-06-asymptotic-complexity'],
-        gapPathLastAction: gapDemoState.lastAction,
-      },
+      ...solid,
     });
-    process.stdout.write(`${formatStatePanel(state, topicsById)}\n`);
-    process.stdout.write(`\nDemo (gap path): ${gapDemoState.lastAction}\n`);
     return;
   }
 

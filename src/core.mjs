@@ -142,6 +142,33 @@ export function blockedTopics({ profile, topics }) {
     .sort((a, b) => a.topicId.localeCompare(b.topicId));
 }
 
+const STAGES = Object.freeze({
+  IDLE: 'idle',
+  PICKED: 'picked',
+  NEEDS_TEACH: 'needs-teach',
+  READY_FOR_PROBE: 'ready-for-probe',
+  NEEDS_PROBE: 'needs-probe',
+  DONE: 'done',
+});
+
+const MASTERY_LEVELS = Object.freeze(['unknown', 'gap', 'shaky', 'solid']);
+
+const VERDICT_LEVELS = Object.freeze({ pass: 'solid', borderline: 'shaky', fail: 'gap' });
+
+const PROMPT_BY_STAGE = Object.freeze({
+  [STAGES.PICKED]: 'explanation_prompt',
+  [STAGES.NEEDS_PROBE]: 'probe_prompt',
+  [STAGES.READY_FOR_PROBE]: 'probe_prompt',
+});
+
+const LEGAL_STAGES_BY_ACTION = Object.freeze({
+  PICK_TOPIC: [STAGES.IDLE, STAGES.DONE],
+  ASSESS_EXPLANATION: [STAGES.PICKED, STAGES.NEEDS_TEACH],
+  TEACH: [STAGES.NEEDS_TEACH],
+  ASSESS_PROBE: [STAGES.NEEDS_PROBE, STAGES.READY_FOR_PROBE],
+  REQUEST_CLARIFICATION: [STAGES.PICKED],
+});
+
 export function startSession({ topics }) {
   validateTopicGraph(topics);
   const profile = blankProfile(topics);
@@ -152,8 +179,8 @@ export function startSession({ topics }) {
     lastAction: 'Started session on a blank profile.',
     currentTopicId: null,
     prompt: null,
-    stage: 'idle',
-    signals: { explanation: null, probe: null },
+    stage: STAGES.IDLE,
+    recheck: false,
     clarificationsRemaining: 0,
     clarificationQuestions: [],
   };
@@ -169,46 +196,60 @@ function cloneState(state) {
       evidence: [...(state.profile.evidence ?? [])],
       lessons: Array.isArray(state.profile.lessons) ? [...state.profile.lessons] : [],
     },
-    signals: { ...(state.signals ?? { explanation: null, probe: null }) },
     plan: [...(state.plan ?? [])],
     blocked: [...(state.blocked ?? [])],
     clarificationQuestions: [...(state.clarificationQuestions ?? [])],
   };
 }
 
-export function pickTopic({ state, topicsById, topicId }) {
-  const topic = topicsById[topicId];
-  if (!topic) {
-    return { ...cloneState(state), lastAction: `Cannot pick ${topicId}: unknown Topic.` };
+function withPlan(next, topics) {
+  const allTopics = topics ?? [];
+  if (allTopics.length > 0) {
+    next.plan = planNextUp({ profile: next.profile, topics: allTopics });
+    next.blocked = blockedTopics({ profile: next.profile, topics: allTopics });
   }
-  if (!isReady(topic, state.profile)) {
-    return { ...cloneState(state), lastAction: `Cannot pick ${topic.id}: unmet prerequisites.` };
-  }
-  const next = cloneState(state);
-  next.currentTopicId = topic.id;
-  next.prompt = topic.explanation_prompt;
-  next.stage = 'picked';
-  next.signals = { explanation: null, probe: null };
-  next.clarificationsRemaining = 1;
-  next.clarificationQuestions = [];
-  next.lastAction = `Picked ${topic.concept}. Explain it in your own words: what it is, how/why it works, and a concrete example. No multiple choice. If your answer is ambiguous, I will ask at most one clarifying follow-up.`;
   return next;
 }
 
-export function requestClarification({ state, topicId, question }) {
-  const next = cloneState(state);
-  if (state.currentTopicId !== topicId) {
-    next.lastAction = `Cannot clarify ${topicId}: Topic is not the current Topic.`;
-    return next;
-  }
-  if ((state.clarificationsRemaining ?? 0) <= 0) {
-    next.lastAction = 'Cannot ask another clarifying follow-up: at most one clarifying follow-up is allowed.';
-    return next;
-  }
-  next.clarificationQuestions.push(question);
-  next.clarificationsRemaining = 0;
-  next.lastAction = 'Asked one clarifying follow-up. No hints or teaching during assessment.';
+function setStage(next, stage, topic, lastAction) {
+  const promptField = PROMPT_BY_STAGE[stage];
+  next.stage = stage;
+  next.currentTopicId = (promptField || stage === STAGES.NEEDS_TEACH) ? topic.id : null;
+  next.prompt = promptField ? topic[promptField] : null;
+  next.clarificationsRemaining = stage === STAGES.PICKED ? 1 : 0;
+  next.clarificationQuestions = [];
+  next.lastAction = lastAction;
   return next;
+}
+
+function reject(state, reason) {
+  const next = cloneState(state);
+  next.lastAction = reason;
+  return next;
+}
+
+function stageRejection(action, state) {
+  switch (action.type) {
+    case 'PICK_TOPIC':
+      return `Cannot pick ${action.topicId}: ${state.currentTopicId} is in progress at stage ${state.stage}. Finish the loop first.`;
+    case 'TEACH':
+      if (state.stage === STAGES.PICKED) {
+        return 'Cannot teach before assessment: assess the explanation first to find a Knowledge gap.';
+      }
+      return `Cannot teach at stage ${state.stage}: teaching happens only after a Knowledge gap is found.`;
+    case 'ASSESS_PROBE':
+      return `Cannot assess probe before an explanation at stage ${state.stage}: assess the explanation first (and teach if a gap was found).`;
+    case 'ASSESS_EXPLANATION':
+      return `Cannot assess explanation at stage ${state.stage}: pick a Topic first.`;
+    default:
+      return `Cannot ${action.type} at stage ${state.stage}.`;
+  }
+}
+
+function lastExplanationFor(state, topicId) {
+  return [...(state.profile.evidence ?? [])]
+    .reverse()
+    .find((e) => e.topicId === topicId && e.kind === 'explanation');
 }
 
 export function computeVerdict(scores) {
@@ -222,11 +263,17 @@ export function computeVerdict(scores) {
   return 'pass';
 }
 
-function levelFromExplanation(verdict) {
-  if (verdict === 'fail') return 'gap';
-  if (verdict === 'borderline') return 'shaky';
-  // pass without a probe
-  return 'shaky';
+function hasProbeReasoning(response) {
+  const text = String(response ?? '').trim();
+  // A bare correct guess ("n*m", "O(n*m)", "yes") is not reasoning.
+  return text.split(/\s+/).filter(Boolean).length >= 6 && /[a-z]{3,}/i.test(text);
+}
+
+export function computeProbeVerdict(probe, response) {
+  if (probe?.application !== 'pass' || probe?.reasoning !== 'pass') return 'fail';
+  if (!String(probe?.rationale ?? '').trim()) return 'fail';
+  if (!hasProbeReasoning(response)) return 'fail';
+  return 'pass';
 }
 
 export function validateLessonDraft({ topic, draft }) {
@@ -250,251 +297,257 @@ export function validateLessonDraft({ topic, draft }) {
   return { ok: true };
 }
 
-export function teachLesson({ state, topic, draft, timestamp }) {
-  const next = cloneState(state);
-  if (state.currentTopicId !== topic?.id) {
-    next.lastAction = `Cannot teach ${topic?.id ?? 'unknown'}: Topic is not the current Topic.`;
-    return next;
+export function reduce(state, action) {
+  const allowedStages = LEGAL_STAGES_BY_ACTION[action?.type];
+  if (allowedStages && !allowedStages.includes(state.stage)) {
+    return reject(state, stageRejection(action, state));
   }
-  if (state.stage !== 'needs-teach' && state.stage !== 'ready-for-probe') {
-    next.lastAction = 'Cannot teach before assessment: assess the explanation first to find a Knowledge gap.';
-    return next;
+
+  switch (action.type) {
+    case 'PICK_TOPIC': {
+      const { topicsById, topicId } = action;
+      const topic = topicsById?.[topicId];
+      if (!topic) return reject(state, `Cannot pick ${topicId}: unknown Topic.`);
+      if (!isReady(topic, state.profile)) {
+        return reject(state, `Cannot pick ${topic.id}: unmet prerequisites.`);
+      }
+      const next = cloneState(state);
+      next.recheck = (state.profile.levels[topic.id] ?? 'unknown') === 'solid';
+      return setStage(
+        next,
+        STAGES.PICKED,
+        topic,
+        `Picked ${topic.concept}. Explain it in your own words: what it is, how/why it works, and a concrete example. No multiple choice. If your answer is ambiguous, I will ask at most one clarifying follow-up.`,
+      );
+    }
+
+    case 'REQUEST_CLARIFICATION': {
+      if (state.currentTopicId !== action.topicId) {
+        return reject(state, `Cannot clarify ${action.topicId}: Topic is not the current Topic.`);
+      }
+      if ((state.clarificationsRemaining ?? 0) <= 0) {
+        return reject(state, 'Cannot ask another clarifying follow-up: at most one clarifying follow-up is allowed.');
+      }
+      const next = cloneState(state);
+      next.clarificationQuestions.push(action.question);
+      next.clarificationsRemaining = 0;
+      next.lastAction = 'Asked one clarifying follow-up. No hints or teaching during assessment.';
+      return next;
+    }
+
+    case 'ASSESS_EXPLANATION': {
+      const { topic, topics } = action;
+      if (!topic) throw new Error('assessExplanation requires a Topic.');
+      if (state.currentTopicId !== topic.id) {
+        return reject(state, `Cannot assess ${topic.id}: Topic is not the current Topic.`);
+      }
+      const resolvedScores = action.scores ?? action.judgement?.scores;
+      if (!Array.isArray(resolvedScores)) {
+        return reject(state, 'Cannot assess explanation: judge port returned no per-dimension scores.');
+      }
+      const verdict = computeVerdict(resolvedScores);
+      const isRecheck = Boolean(state.recheck);
+      const resultingLevel = verdict === 'fail' && !isRecheck ? 'gap' : 'shaky';
+      const nextStage = verdict === 'fail' ? STAGES.NEEDS_TEACH : STAGES.NEEDS_PROBE;
+      const verb = isRecheck ? 'Re-checked explanation' : 'Assessed explanation';
+      let actionText;
+      if (verdict === 'fail') {
+        actionText = `${verb} for ${topic.concept}: fail (${resultingLevel}). Teaching needed before probe.`;
+      } else if (verdict === 'borderline') {
+        actionText = `${verb} for ${topic.concept}: borderline (shaky). Ready for transfer probe.`;
+      } else {
+        actionText = `${verb} for ${topic.concept}: pass (shaky until probe passes). Ready for transfer probe.`;
+      }
+
+      const next = cloneState(state);
+      next.profile.evidence.push({
+        kind: 'explanation',
+        topicId: topic.id,
+        spineVersion: topic.spine_version,
+        rubricVersion: topic.rubric_version,
+        timestamp: action.timestamp,
+        prompt: state.prompt ?? topic.explanation_prompt,
+        response: action.response,
+        scores: resolvedScores.map((score) => ({
+          dimension: score.dimension,
+          result: score.result,
+          rationale: score.rationale,
+        })),
+        verdict,
+        resultingLevel,
+        override: null,
+      });
+      next.profile.levels[topic.id] = resultingLevel;
+      setStage(next, nextStage, topic, actionText);
+      return withPlan(next, topics);
+    }
+
+    case 'TEACH': {
+      const { topic, draft, timestamp, topics } = action;
+      if (state.currentTopicId !== topic?.id) {
+        return reject(state, `Cannot teach ${topic?.id ?? 'unknown'}: Topic is not the current Topic.`);
+      }
+      const validation = validateLessonDraft({ topic, draft });
+      if (!validation.ok) {
+        return reject(state, `Rejected lesson draft: ${validation.reason}`);
+      }
+      const next = cloneState(state);
+      const lessons = next.profile.lessons;
+      const existingIdx = lessons.findIndex((l) => l.topicId === topic.id);
+      const citations = [...new Set((draft?.citations ?? []).map(String))];
+      let message;
+      if (existingIdx >= 0 && lessons[existingIdx].spineVersion === topic.spine_version) {
+        message = `Reused saved lesson for ${topic.concept} (same spine version). Ready for transfer probe.`;
+      } else {
+        const lesson = {
+          topicId: topic.id,
+          spineVersion: topic.spine_version,
+          rubricVersion: topic.rubric_version,
+          citedResourceIds: citations,
+          generatedAt: timestamp,
+          text: String(draft?.text ?? ''),
+        };
+        if (existingIdx >= 0) lessons[existingIdx] = lesson;
+        else lessons.push(lesson);
+        message = `Saved grounded lesson for ${topic.concept} citing ${citations.join(', ')}. Ready for transfer probe.`;
+      }
+      setStage(next, STAGES.READY_FOR_PROBE, topic, message);
+      return withPlan(next, topics);
+    }
+
+    case 'ASSESS_PROBE': {
+      const { topic, topics, response, timestamp } = action;
+      if (!topic) throw new Error('assessProbe requires a Topic.');
+      if (state.currentTopicId !== topic.id) {
+        return reject(state, `Cannot assess probe for ${topic.id}: Topic is not the current Topic.`);
+      }
+      const application = action.probe?.application ?? 'fail';
+      const reasoning = action.probe?.reasoning ?? 'fail';
+      const rationale = String(action.probe?.rationale ?? '').trim();
+      const verdict = computeProbeVerdict({ application, reasoning, rationale }, response);
+      const explanation = lastExplanationFor(state, topic.id);
+      const explanationVerdict = explanation?.override?.verdict ?? explanation?.verdict ?? null;
+      const explanationWasPass = explanationVerdict === 'pass';
+      const resultingLevel =
+        explanationWasPass && verdict === 'pass'
+          ? 'solid'
+          : (state.profile.levels[topic.id] ?? 'gap');
+
+      let message;
+      if (explanationWasPass && verdict === 'pass') {
+        message = `Assessed transfer probe for ${topic.concept}: pass (solid). Explanation and probe both passed.`;
+      } else if (!explanationWasPass && verdict === 'pass') {
+        message = `Assessed transfer probe for ${topic.concept}: pass, but explanation was not a pass — mastery stays ${resultingLevel}.`;
+      } else if (application === 'pass' && verdict === 'fail') {
+        message = `Assessed transfer probe for ${topic.concept}: fail (stays ${resultingLevel}). A correct answer without reasoning fails the probe.`;
+      } else {
+        message = `Assessed transfer probe for ${topic.concept}: fail (stays ${resultingLevel}).`;
+      }
+
+      const next = cloneState(state);
+      next.profile.evidence.push({
+        kind: 'probe',
+        topicId: topic.id,
+        spineVersion: topic.spine_version,
+        rubricVersion: topic.rubric_version,
+        timestamp,
+        prompt: state.prompt ?? topic.probe_prompt,
+        response,
+        scores: [
+          { dimension: 'Application', result: application, rationale },
+          { dimension: 'Reasoning', result: reasoning, rationale },
+        ],
+        probe: { application, reasoning, rationale },
+        verdict,
+        rationale,
+        resultingLevel,
+        override: null,
+      });
+      next.profile.levels[topic.id] = resultingLevel;
+      next.recheck = false;
+      setStage(next, STAGES.DONE, topic, message);
+      return withPlan(next, topics);
+    }
+
+    case 'OVERRIDE_EVIDENCE': {
+      const { topicId, level, verdict, note, timestamp, topics } = action;
+      if (verdict != null && !(verdict in VERDICT_LEVELS)) {
+        return reject(state, `Cannot override ${topicId}: unknown verdict ${verdict}.`);
+      }
+      const effectiveLevel = level ?? (verdict != null ? VERDICT_LEVELS[verdict] : null);
+      if (!MASTERY_LEVELS.includes(effectiveLevel)) {
+        return reject(state, `Cannot override ${topicId}: level must be one of ${MASTERY_LEVELS.join(', ')}.`);
+      }
+      const evidence = [...(state.profile.evidence ?? [])];
+      const idx = [...evidence].reverse().findIndex((e) => e.topicId === topicId);
+      if (idx === -1) {
+        return reject(state, `Cannot override ${topicId}: no Evidence record found.`);
+      }
+      const realIdx = evidence.length - 1 - idx;
+      const record = { ...evidence[realIdx] };
+      const previousOverride = record.override ?? null;
+      if (previousOverride) {
+        record.overrideHistory = [...(record.overrideHistory ?? []), previousOverride];
+      }
+      record.resultingLevel = effectiveLevel;
+      record.override = {
+        level: effectiveLevel,
+        ...(verdict != null ? { verdict } : {}),
+        note: String(note ?? ''),
+        timestamp: timestamp ?? null,
+      };
+      evidence[realIdx] = record;
+      const next = cloneState(state);
+      next.profile.evidence = evidence;
+      next.profile.levels[topicId] = effectiveLevel;
+      next.lastAction = `Learner override for ${topicId}: set to ${effectiveLevel}. Original verdict (${record.verdict}) preserved.`;
+      return withPlan(next, topics);
+    }
+
+    case 'REPORT_SELF_REPORT': {
+      const { topicId, value, timestamp, topics } = action;
+      const next = cloneState(state);
+      if (next.profile.levels[topicId] == null) {
+        // Keep unknown topics explicit if a caller reports before initialization.
+        next.profile.levels[topicId] = 'unknown';
+      }
+      next.profile.self_reports[topicId] = { value, timestamp };
+      // Explicitly do not create Evidence and do not set a Mastery level.
+      next.lastAction = `Recorded self-report for ${topicId}: ${value}. Self-report does not count as Evidence.`;
+      return withPlan(next, topics);
+    }
+
+    default:
+      return reject(state, `Unknown action ${action?.type ?? 'undefined'}.`);
   }
-  const validation = validateLessonDraft({ topic, draft });
-  if (!validation.ok) {
-    next.lastAction = `Rejected lesson draft: ${validation.reason}`;
-    return next;
-  }
-  const lessons = Array.isArray(next.profile.lessons) ? [...next.profile.lessons] : [];
-  const existingIdx = lessons.findIndex((l) => l.topicId === topic.id);
-  const citations = Array.isArray(draft?.citations) ? draft.citations.map(String) : [];
-  const uniqueCitations = [...new Set(citations)];
-  if (existingIdx >= 0 && lessons[existingIdx].spineVersion === topic.spine_version) {
-    next.profile.lessons = lessons;
-    next.stage = 'ready-for-probe';
-    next.prompt = topic.probe_prompt;
-    next.lastAction = `Reused saved lesson for ${topic.concept} (same spine version). Ready for transfer probe.`;
-    return next;
-  }
-  const lesson = {
-    topicId: topic.id,
-    spineVersion: topic.spine_version,
-    rubricVersion: topic.rubric_version,
-    citedResourceIds: uniqueCitations,
-    generatedAt: timestamp,
-    text: String(draft?.text ?? ''),
-  };
-  if (existingIdx >= 0) {
-    lessons[existingIdx] = lesson;
-  } else {
-    lessons.push(lesson);
-  }
-  next.profile.lessons = lessons;
-  next.stage = 'ready-for-probe';
-  next.prompt = topic.probe_prompt;
-  next.lastAction = `Saved grounded lesson for ${topic.concept} citing ${uniqueCitations.join(', ')}. Ready for transfer probe.`;
-  return next;
+}
+
+export function pickTopic({ state, topicsById, topicId }) {
+  return reduce(state, { type: 'PICK_TOPIC', topicsById, topicId });
+}
+
+export function requestClarification({ state, topicId, question }) {
+  return reduce(state, { type: 'REQUEST_CLARIFICATION', topicId, question });
 }
 
 export function assessExplanation({ state, topic, topics, response, scores, judgement, timestamp }) {
-  if (!topic) throw new Error('assessExplanation requires a Topic.');
-  const next = cloneState(state);
-  if (state.currentTopicId !== topic.id) {
-    next.lastAction = `Cannot assess ${topic.id}: Topic is not the current Topic.`;
-    return next;
-  }
-  const allowed = new Set(['picked', 'needs-teach', 'ready-for-probe', 'needs-probe']);
-  if (!allowed.has(state.stage)) {
-    next.lastAction = `Cannot assess explanation for ${topic.concept}: not in a stage that accepts explanation assessment.`;
-    return next;
-  }
-  const resolvedScores = scores ?? judgement?.scores;
-  if (!Array.isArray(resolvedScores)) {
-    next.lastAction = 'Cannot assess explanation: judge port returned no per-dimension scores.';
-    return next;
-  }
-  const verdict = computeVerdict(resolvedScores);
-  const wasSolid = (state.profile.levels[topic.id] ?? 'unknown') === 'solid';
-  const hasPriorExplanation = (state.profile.evidence ?? []).some(
-    (e) => e.topicId === topic.id && e.kind === 'explanation',
-  );
-  const isRecheck = wasSolid || (hasPriorExplanation && state.signals?.explanation == null);
-
-  let resultingLevel;
-  let nextStage;
-  let nextPrompt;
-  let action;
-  if (verdict === 'fail') {
-    // A re-check that fails moves a solid Topic back to shaky (not gap).
-    resultingLevel = wasSolid ? 'shaky' : 'gap';
-    nextStage = 'needs-teach';
-    nextPrompt = null;
-    action = isRecheck
-      ? `Re-checked explanation for ${topic.concept}: fail (${resultingLevel}). Teaching needed before probe.`
-      : `Assessed explanation for ${topic.concept}: fail (gap). Teaching needed before probe.`;
-  } else if (verdict === 'borderline') {
-    resultingLevel = 'shaky';
-    nextStage = 'needs-probe';
-    nextPrompt = topic.probe_prompt;
-    action = isRecheck
-      ? `Re-checked explanation for ${topic.concept}: borderline (shaky). Ready for transfer probe.`
-      : `Assessed explanation for ${topic.concept}: borderline (shaky). Ready for transfer probe.`;
-  } else {
-    // pass without a passed probe (or recheck pass keeps level pending probe)
-    resultingLevel = 'shaky';
-    nextStage = 'needs-probe';
-    nextPrompt = topic.probe_prompt;
-    action = isRecheck
-      ? `Re-checked explanation for ${topic.concept}: pass (shaky until probe passes). Ready for transfer probe.`
-      : `Assessed explanation for ${topic.concept}: pass (shaky until probe passes). Ready for transfer probe.`;
-  }
-
-  const evidence = {
-    kind: 'explanation',
-    topicId: topic.id,
-    spineVersion: topic.spine_version,
-    rubricVersion: topic.rubric_version,
-    timestamp,
-    prompt: state.prompt ?? topic.explanation_prompt,
-    response,
-    scores: resolvedScores.map((score) => ({
-      dimension: score.dimension,
-      result: score.result,
-      rationale: score.rationale,
-    })),
-    verdict,
-    resultingLevel,
-    override: null,
-  };
-
-  next.profile.evidence.push(evidence);
-  next.profile.levels[topic.id] = resultingLevel;
-  next.signals = { explanation: { verdict, resultingLevel }, probe: null };
-  next.stage = nextStage;
-  next.prompt = nextPrompt;
-  next.clarificationsRemaining = 0;
-  next.clarificationQuestions = [];
-  next.lastAction = action;
-
-  const allTopics = topics ?? [];
-  if (allTopics.length > 0) {
-    next.plan = planNextUp({ profile: next.profile, topics: allTopics });
-    next.blocked = blockedTopics({ profile: next.profile, topics: allTopics });
-  }
-  return next;
+  return reduce(state, { type: 'ASSESS_EXPLANATION', topic, topics, response, scores, judgement, timestamp });
 }
 
-export function computeProbeVerdict(probe) {
-  if (!probe) return 'fail';
-  if (probe.application === 'pass' && probe.reasoning === 'pass') return 'pass';
-  return 'fail';
+export function teachLesson({ state, topic, draft, timestamp, topics }) {
+  return reduce(state, { type: 'TEACH', topic, draft, timestamp, topics });
 }
 
 export function assessProbe({ state, topic, topics, response, probe, timestamp }) {
-  if (!topic) throw new Error('assessProbe requires a Topic.');
-  const next = cloneState(state);
-  if (state.currentTopicId !== topic.id) {
-    next.lastAction = `Cannot assess probe for ${topic.id}: Topic is not the current Topic.`;
-    return next;
-  }
-  const allowed = new Set(['needs-probe', 'ready-for-probe']);
-  if (!allowed.has(state.stage)) {
-    next.lastAction = `Cannot assess probe before an explanation for ${topic.concept}. Assess the explanation first.`;
-    return next;
-  }
-  const verdict = computeProbeVerdict(probe);
-  const explanationVerdict = state.signals?.explanation?.verdict ?? null;
-  const explanationWasPass = explanationVerdict === 'pass';
-  const resultingLevel = explanationWasPass && verdict === 'pass' ? 'solid' : state.profile.levels[topic.id] ?? 'gap';
-
-  const evidence = {
-    kind: 'probe',
-    topicId: topic.id,
-    spineVersion: topic.spine_version,
-    rubricVersion: topic.rubric_version,
-    timestamp,
-    prompt: state.prompt ?? topic.probe_prompt,
-    response,
-    scores: [
-      { dimension: 'Application', result: probe?.application ?? 'fail', rationale: probe?.rationale ?? '' },
-      { dimension: 'Reasoning', result: probe?.reasoning ?? 'fail', rationale: probe?.rationale ?? '' },
-    ],
-    probe: {
-      application: probe?.application ?? 'fail',
-      reasoning: probe?.reasoning ?? 'fail',
-      rationale: probe?.rationale ?? '',
-    },
-    verdict,
-    rationale: probe?.rationale ?? '',
-    resultingLevel,
-    override: null,
-  };
-
-  next.profile.evidence.push(evidence);
-  next.profile.levels[topic.id] = resultingLevel;
-  next.signals = { ...next.signals, probe: { verdict } };
-  next.stage = 'done';
-  next.prompt = null;
-  next.currentTopicId = null;
-  next.clarificationsRemaining = 0;
-  next.clarificationQuestions = [];
-
-  if (explanationWasPass && verdict === 'pass') {
-    next.lastAction = `Assessed transfer probe for ${topic.concept}: pass (solid). Explanation and probe both passed.`;
-  } else if (!explanationWasPass && verdict === 'pass') {
-    next.lastAction = `Assessed transfer probe for ${topic.concept}: pass, but explanation was not a pass — mastery stays ${resultingLevel} (gap).`;
-  } else if (explanationWasPass && verdict === 'fail') {
-    next.lastAction = `Assessed transfer probe for ${topic.concept}: fail (stays ${resultingLevel}). A correct answer without reasoning fails the probe.`;
-  } else {
-    next.lastAction = `Assessed transfer probe for ${topic.concept}: fail (stays ${resultingLevel}).`;
-  }
-
-  const allTopics = topics ?? [];
-  if (allTopics.length > 0) {
-    next.plan = planNextUp({ profile: next.profile, topics: allTopics });
-    next.blocked = blockedTopics({ profile: next.profile, topics: allTopics });
-  }
-  return next;
+  return reduce(state, { type: 'ASSESS_PROBE', topic, topics, response, probe, timestamp });
 }
 
-export function overrideEvidence({ state, topicId, level, note, timestamp, topics }) {
-  const next = cloneState(state);
-  const evidence = [...(next.profile.evidence ?? [])];
-  const idx = [...evidence].reverse().findIndex((e) => e.topicId === topicId);
-  if (idx === -1) {
-    next.lastAction = `Cannot override ${topicId}: no Evidence record found.`;
-    return next;
-  }
-  const realIdx = evidence.length - 1 - idx;
-  const record = { ...evidence[realIdx] };
-  record.override = { level, note: note ?? '', timestamp: timestamp ?? null };
-  evidence[realIdx] = record;
-  next.profile.evidence = evidence;
-  if (level) next.profile.levels[topicId] = level;
-  next.lastAction = `Learner override for ${topicId}: set to ${level}. Original verdict preserved.`;
-  const allTopics = topics ?? [];
-  if (allTopics.length > 0) {
-    next.plan = planNextUp({ profile: next.profile, topics: allTopics });
-    next.blocked = blockedTopics({ profile: next.profile, topics: allTopics });
-  }
-  return next;
+export function overrideEvidence({ state, topicId, level, verdict, note, timestamp, topics }) {
+  return reduce(state, { type: 'OVERRIDE_EVIDENCE', topicId, level, verdict, note, timestamp, topics });
 }
 
 export function reportSelfReport({ state, topicId, value, timestamp, topics }) {
-  const next = cloneState(state);
-  if (next.profile.levels[topicId] == null) {
-    // Keep unknown topics explicit if a caller reports before initialization.
-    next.profile.levels[topicId] = 'unknown';
-  }
-  next.profile.self_reports[topicId] = { value, timestamp };
-  // Explicitly do not create Evidence and do not set a Mastery level.
-  next.lastAction = `Recorded self-report for ${topicId}: ${value}. Self-report does not count as Evidence.`;
-  const allTopics = topics ?? [];
-  if (allTopics.length > 0) {
-    next.plan = planNextUp({ profile: next.profile, topics: allTopics });
-    next.blocked = blockedTopics({ profile: next.profile, topics: allTopics });
-  }
-  return next;
+  return reduce(state, { type: 'REPORT_SELF_REPORT', topicId, value, timestamp, topics });
 }
 
 export function formatStatePanel(state, topicsById = {}) {
@@ -541,8 +594,20 @@ export function formatStatePanel(state, topicsById = {}) {
   } else {
     for (const record of evidence) {
       const label = topicsById[record.topicId]?.concept ?? record.topicId;
-      lines.push(`  - ${label}: ${record.verdict} -> ${record.resultingLevel}`);
+      const notes = [...(record.overrideHistory ?? []), record.override]
+        .filter(Boolean)
+        .map((entry) => entry.note)
+        .filter(Boolean)
+        .join('; ');
+      const override = record.override
+        ? ` [override: ${record.override.level}${notes ? ` — ${notes}` : ''}]`
+        : '';
+      lines.push(`  - ${label}: ${record.kind ?? 'explanation'}, ${record.verdict} -> ${record.resultingLevel}${override}`);
     }
+  }
+  if (state.prompt) {
+    lines.push('');
+    lines.push(`Prompt: ${state.prompt}`);
   }
   lines.push('');
   lines.push(`Last action: ${state.lastAction}`);

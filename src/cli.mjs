@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { formatStatePanel, startSession } from './core.mjs';
+import { runDemo } from './demo.mjs';
 
 function loadTopicGraph(filePath) {
   const raw = fs.readFileSync(filePath, 'utf8');
@@ -19,17 +20,21 @@ function writeJson(filePath, value) {
 
 function main() {
   const cwd = process.cwd();
-  const graphPath = path.join(cwd, 'data', 'topic-graph.json');
-  const graph = loadTopicGraph(graphPath);
-  const state = startSession({ topics: graph.topics });
+  const graph = loadTopicGraph(path.join(cwd, 'data', 'topic-graph.json'));
   const topicsById = Object.fromEntries(graph.topics.map((topic) => [topic.id, topic]));
 
-  // Local, git-diffable session artifact (canonical state for this slice).
+  if (process.argv.includes('--demo')) {
+    for (const { title, state } of runDemo(graph, topicsById)) {
+      process.stdout.write(`\n=== ${title} ===\n${formatStatePanel(state, topicsById)}\n`);
+    }
+    return;
+  }
+
+  const state = startSession({ topics: graph.topics });
   writeJson(path.join(cwd, 'state', 'session.json'), {
     graph_version: graph.graph_version,
     ...state,
   });
-
   process.stdout.write(`${formatStatePanel(state, topicsById)}\n`);
 }
 
